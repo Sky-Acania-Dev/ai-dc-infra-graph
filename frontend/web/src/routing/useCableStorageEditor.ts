@@ -2,9 +2,11 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {routingApi} from "./api";
 import {formatInches} from "./dimensions";
 import {storageChoices,storagePayload} from "./storageAssignments";
+import {resolveReviewMutation} from "./reviewChanges";
 import type {CableReview,ReviewGroup,StorageAssignment} from "./types";
 
 export function useCableStorageEditor(layoutUid:string|undefined,review:CableReview|null,groups:ReviewGroup[],replace:(value:CableReview)=>void,confirmed:boolean,routeEditing:boolean) {
+  const latestReview=useRef(review);latestReview.current=review;
   const [snapshot,setSnapshot]=useState<CableReview|null>(null),[uids,setUids]=useState<string[]>([]);
   const [key,setKey]=useState(""),[kind,setKind]=useState<StorageAssignment["kind"]>("SLACK_STORAGE");
   const [position,setPosition]=useState(""),[extraLength,setExtraLength]=useState(""),[notes,setNotes]=useState("");
@@ -36,9 +38,11 @@ export function useCableStorageEditor(layoutUid:string|undefined,review:CableRev
     const epoch=generation.current;
     setBusy(true);setError("");
     try{
-      const result=await routingApi.storageBatch(layoutUid,payload);
+      const result=await routingApi.storageBatch(layoutUid,payload,snapshot);
       if(epoch!==generation.current)return;
-      replace(result.review);setSnapshot(null);setMessage(`${remove?"Removed":"Saved"} storage assignments for ${selected.length} groups. Existing route chains are unchanged.`);
+      const updated=await resolveReviewMutation(result,latestReview.current,()=>routingApi.cableReview(layoutUid,undefined,snapshot.scope??'pilot'));
+      if(epoch!==generation.current)return;
+      replace(updated);setSnapshot(null);setMessage(`${remove?"Removed":"Saved"} storage assignments for ${selected.length} groups. Existing route chains are unchanged.`);
     }catch(reason){if(epoch===generation.current)setError(String(reason));}
     finally{if(epoch===generation.current)setBusy(false);}
   };

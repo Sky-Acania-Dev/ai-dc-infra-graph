@@ -89,6 +89,89 @@ class InventoryReviewTests(unittest.TestCase):
         self.assertEqual(restored['groups'][0]['route_source'], 'DEFAULT')
         self.assertEqual(restored['groups'][0]['route'], before['groups'][0]['route'])
 
+    def test_changed_group_response_updates_memberships_resets_and_refreshes_stale_clients(self):
+        from tests.unit.test_routing_review_changes import apply_changes
+        import json
+        counts = [dict(a='cab:801', b='cab:811', cable_type='LC-TO-LC SMF', phase='FE', count=4),
+                  dict(a='cab:801', b='cab:811', cable_type='CAT6', phase='FE', count=12)]
+        self.case.session.commit()
+        base = f'/routing/layouts/{self.case.uid}'
+        with patch('backend.api.routing.session_factory', return_value=self.case.factory), \
+             patch('backend.services.routing_inventory_review.resolved_layout', return_value=self.data), \
+             patch('backend.services.routing_inventory_review.inventory_counts', return_value=counts):
+            client = TestClient(app)
+            before = client.get(base + '/cable-review?scope=hall').json()
+            group = next(g for g in before['groups'] if g['cable_type'] == 'LC-TO-LC SMF')
+            bottom = self.planner.route('cab:801', 'cab:811', 1, 1)
+            payload = dict(scope='hall', topology_revision=before['topology_revision'], response_mode='changes',
+                expected_review_revision=before['review_revision'], groups=[dict(group_uid=group['uid'], expected_version=None,
+                    segment_ids=bottom['load_ids'], start_tier=1, end_tier=1)])
+            saved = client.post(base + '/manual-routes/batch', json=payload)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            result = saved.json()
+            self.assertNotIn('review', result)
+            patch_value = result['review_patch']
+            self.assertEqual([g['value']['uid'] for g in patch_value['group_updates']], [group['uid']])
+            self.assertTrue(patch_value['load_updates'])
+            self.assertLess(len(saved.content), len(json.dumps(before)) // 4)
+            merged = apply_changes(before, patch_value)
+            fresh = client.get(base + '/cable-review?scope=hall').json()
+            self.assertEqual({k: v for k, v in merged.items() if k != 'build_ms'}, {k: v for k, v in fresh.items() if k != 'build_ms'})
+            self.assertEqual(client.post(base + '/manual-routes/batch', json=payload).status_code, 409)
+            # An unselected group's manual version changed since this client's original review.
+            other = next(g for g in before['groups'] if g['uid'] != group['uid'])
+            stale = {**payload, 'groups': [dict(group_uid=other['uid'], expected_version=None,
+                segment_ids=[before['planning_segments'][i]['id'] for i in other['route']['edge_indices']],
+                start_tier=other['start_tier'], end_tier=other['end_tier'])]}
+            refreshed = client.post(base + '/manual-routes/batch', json=stale)
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertIn('review', refreshed.json())
+            self.assertNotIn('review_patch', refreshed.json())
+            before_reset = refreshed.json()['review']
+            manuals = before_reset['groups']
+            reset = dict(scope='hall', topology_revision=before_reset['topology_revision'], response_mode='changes',
+                expected_review_revision=before_reset['review_revision'], groups=[dict(group_uid=g['uid'], expected_version=g['manual_version'],
+                    segment_ids=[], start_tier=g['start_tier'], end_tier=g['end_tier']) for g in manuals])
+            reset_response = client.post(base + '/manual-routes/reset', json=reset)
+            self.assertEqual(reset_response.status_code, 200, reset_response.text)
+            reset_patch = reset_response.json()['review_patch']
+            self.assertTrue(any(load['value'] is None for load in reset_patch['load_updates']))
+            restored = apply_changes(before_reset, reset_patch)
+            fresh = client.get(base + '/cable-review?scope=hall').json()
+            self.assertEqual({k: v for k, v in restored.items() if k != 'build_ms'}, {k: v for k, v in fresh.items() if k != 'build_ms'})
+            self.assertEqual(restored['manual_group_count'], 0)
+
+    def test_storage_changes_are_metadata_only_and_can_be_removed_in_a_compact_batch(self):
+        from tests.unit.test_routing_review_changes import apply_changes
+        counts = [dict(a='cab:801', b='cab:811', cable_type='LC-TO-LC SMF', phase='FE', count=4)]
+        self.case.session.commit()
+        base = f'/routing/layouts/{self.case.uid}'
+        with patch('backend.api.routing.session_factory', return_value=self.case.factory), \
+             patch('backend.services.routing_inventory_review.resolved_layout', return_value=self.data), \
+             patch('backend.services.routing_inventory_review.inventory_counts', return_value=counts):
+            client = TestClient(app)
+            before = client.get(base + '/cable-review?scope=hall').json()
+            group = before['groups'][0]
+            edge = before['planning_segments'][group['route']['edge_indices'][0]]
+            payload = dict(scope='hall', topology_revision=before['topology_revision'], response_mode='changes',
+                expected_review_revision=before['review_revision'], segment_id=edge['segment_id'], tier=edge['tier'],
+                extra_length_in=96, groups=[dict(group_uid=group['uid'], expected_version=None, expected_manual_version=None)])
+            response = client.post(base + '/cable-storage/batch', json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            patch_value = response.json()['review_patch']
+            self.assertEqual(patch_value['load_updates'], [])
+            merged = apply_changes(before, patch_value)
+            self.assertEqual(merged['groups'][0]['route'], group['route'])
+            self.assertEqual(merged['groups'][0]['route_source'], 'DEFAULT')
+            self.assertEqual(merged['groups'][0]['storage_assignment']['extra_length_in'], 96)
+            payload.update(remove=True, expected_review_revision=merged['review_revision'],
+                groups=[dict(group_uid=group['uid'], expected_version=merged['groups'][0]['storage_assignment']['version'], expected_manual_version=None)])
+            removed = client.post(base + '/cable-storage/batch', json=payload)
+            self.assertEqual(removed.status_code, 200, removed.text)
+            restored = apply_changes(merged, removed.json()['review_patch'])
+            self.assertNotIn('storage_assignment', restored['groups'][0])
+            self.assertEqual(restored['review_revision'], before['review_revision'])
+
     def test_explicit_row_end_opening_has_landing_but_no_longitudinal_tier_three(self):
         graph = derive_graph(self.data)
         self.assertFalse(any(e.edge_type == 'PASSAGE' and e.tier == 3 and e.passage_code in ('NORTH', 'SOUTH') for e in graph.edges))

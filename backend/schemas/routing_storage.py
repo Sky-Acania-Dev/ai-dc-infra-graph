@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
 from backend.schemas.routing import Record, Tier
-from backend.schemas.routing_manual import Identifier
+from backend.schemas.routing_manual import Identifier, ReviewResponseOptions
 
 Inches = Annotated[int, Field(strict=True, ge=0, le=2147483647)]
 
@@ -13,7 +13,7 @@ class StorageGroupInput(Record):
     expected_manual_version: Identifier | None
 
 
-class StorageBatchInput(Record):
+class StorageBatchInput(ReviewResponseOptions):
     scope: Literal['pilot', 'hall'] = 'hall'
     topology_revision: Identifier
     groups: Annotated[list[StorageGroupInput], Field(min_length=1, max_length=200)]

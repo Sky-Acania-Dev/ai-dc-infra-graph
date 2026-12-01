@@ -24,7 +24,12 @@ class ManualGroupUpdate(Record):
     end_tier: Tier = 1
 
 
-class ManualBatchInput(Record):
+class ReviewResponseOptions(Record):
+    response_mode: Literal['full', 'changes'] = 'full'
+    expected_review_revision: Identifier | None = None
+
+
+class ManualBatchInput(ReviewResponseOptions):
     scope: Literal['pilot', 'hall'] = 'pilot'
     topology_revision: Identifier
     groups: Annotated[list[ManualGroupUpdate], Field(min_length=1, max_length=200)]

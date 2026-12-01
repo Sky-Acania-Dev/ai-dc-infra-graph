@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { routingApi } from "./api";
 import { ManualRouteEngine, emptyDraft, sameRackPair } from "./manualRouteEngine";
 import { formatInches } from "./dimensions";
@@ -6,8 +6,10 @@ import { MAX_MANUAL_GROUPS, MAX_SHARED_SEGMENTS, requiredRouteSegment, validated
 import { useSharedRoutePlanner } from "./useSharedRoutePlanner";
 import type { CableReview, ManualDraft, ReviewGroup } from "./types";
 import { useCableStorageEditor } from "./useCableStorageEditor";
+import {resolveReviewMutation} from "./reviewChanges";
 
 export function useManualRouteEditor(layoutUid: string | undefined, review: CableReview | null, replace: (data: CableReview) => void, reload: () => void, confirmed=true) {
+  const latestReview=useRef(review);latestReview.current=review;
   const [selected, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState(false);
   const [activeUid, setActiveUid] = useState("");
@@ -81,8 +83,9 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
       const updates=validatedBatchGroups(engine,groups,effectiveDrafts,versions);
       setBusy(true); setError("");
       const result = await routingApi.manualBatch(layoutUid, {scope: review.scope ?? "pilot", topology_revision: revision, notes,
-        groups: updates});
-      replace(result.review); setEditing(false); setMessage(`Saved ${groups.length} manual group routes. A* defaults cannot overwrite them.`);
+        groups: updates},false,review);
+      const updated=await resolveReviewMutation(result,latestReview.current,()=>routingApi.cableReview(layoutUid,undefined,review.scope??'pilot'));
+      replace(updated); setEditing(false); setMessage(`Saved ${groups.length} manual group routes. A* defaults cannot overwrite them.`);
     } catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
   const reset = async () => {
@@ -91,8 +94,9 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
     setBusy(true); setError("");
     try {
       const result = await routingApi.manualBatch(layoutUid, {scope: review.scope ?? "pilot", topology_revision: review.topology_revision,
-        groups: manual.map(g => ({group_uid: g.uid, expected_version: g.manual_version, segment_ids: [], start_tier: g.start_tier ?? 1, end_tier: g.end_tier ?? 1}))}, true);
-      replace(result.review); setMessage(`Reset ${manual.length} manual routes to defaults.`);
+        groups: manual.map(g => ({group_uid: g.uid, expected_version: g.manual_version, segment_ids: [], start_tier: g.start_tier ?? 1, end_tier: g.end_tier ?? 1}))}, true,review);
+      const updated=await resolveReviewMutation(result,latestReview.current,()=>routingApi.cableReview(layoutUid,undefined,review.scope??'pilot'));
+      replace(updated); setMessage(`Reset ${manual.length} manual routes to defaults.`);
     } catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
   const selectIds = (ids: string[]) => {if (!editing && !busy && !storage.open && !storage.busy) {if (ids.length > MAX_MANUAL_GROUPS) setError(`Select at most ${MAX_MANUAL_GROUPS} cable groups per batch.`);else {setSelected(ids);setError("");}}};

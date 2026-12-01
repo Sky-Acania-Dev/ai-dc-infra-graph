@@ -7,6 +7,7 @@ from backend.services.routing_cable_review import review_context
 from backend.services.routing_configuration import RoutingConfigurationError, RoutingNotFound
 from backend.services.routing_manual_paths import manual_preview, validate_chain, chain_legs
 from backend.services.routing_review_snapshot import RoutingReviewSnapshot
+from backend.services.routing_review_changes import mutation_result
 
 
 def initialize_test_tiers(session, layout_uid):
@@ -85,4 +86,5 @@ def update_manual_batch(session, layout_uid, request, user_uid, reset=False):
             row.start_tier, row.end_tier = start_tier, end_tier
             row.updated_by, row.notes = user_uid, request.notes
     session.flush()
-    return dict(updated_group_uids=[g.group_uid for g in request.groups], review=snapshot.rebuild(session, layout_uid, request.scope, planner))
+    after = snapshot.rebuild(session, layout_uid, request.scope, planner)
+    return mutation_result(review, after, request)

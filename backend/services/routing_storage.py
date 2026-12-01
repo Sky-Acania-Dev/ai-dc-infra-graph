@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from backend.persistence.postgresql.routing_models import RoutingCableStorage, RoutingLayout
 from backend.services.routing_configuration import RoutingConfigurationError, RoutingNotFound
+from backend.services.routing_review_changes import stamp_review, mutation_result
 
 
 def group_key(group):
@@ -108,7 +109,7 @@ def attach_storage(session, layout_uid, review, planner):
         row = rows.get(group_key(group))
         if row:
             group['storage_assignment'] = assignment_view(review, planner, group, row)
-    return review
+    return stamp_review(review)
 
 
 def update_storage_batch(session, layout_uid, request, user_uid):
@@ -157,10 +158,14 @@ def update_storage_batch(session, layout_uid, request, user_uid):
     session.flush()
     # Patch only storage metadata into the same read snapshot; avoid rebuilding all routes.
     groups_by_key = {group_key(g): g for g in groups.values()}
+    updated = {}
     for key, row, _ in changes:
         group = groups_by_key[key]
+        group = dict(group)
         if request.remove:
             group.pop('storage_assignment', None)
         else:
             group['storage_assignment'] = assignment_view(review, planner, group, saved[key])
-    return dict(updated_group_uids=[item.group_uid for item in request.groups], review=review)
+        updated[group['uid']] = group
+    after = stamp_review({**review, 'groups': [updated.get(g['uid'], g) for g in review['groups']]})
+    return mutation_result(review, after, request)

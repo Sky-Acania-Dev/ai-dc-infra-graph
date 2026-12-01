@@ -1,5 +1,6 @@
 import type { ResolvedLayout, Resource, RoutingGraph, RoutingLayout, RoutePreview, PlacementSource, PlacementCables, CableReview, JunctionPreview } from "./types";
 import { decodeCableReview, type IndexedReview } from "./reviewEncoding";
+import type {ReviewMutationResult,ReviewMutationWire} from "./reviewChanges";
 import type { BundleContents, OrderDraft, RackPair, SectionEnd, SectionOrder, SectionOrderRequest } from "./bundleOrderTypes";
 
 const BASE = `${import.meta.env.VITE_API_BASE_URL ?? ""}/routing`;
@@ -28,14 +29,16 @@ export const routingApi = {
   placementSources: (uid: string, signal?: AbortSignal) => request<PlacementSource[]>(`/layouts/${uid}/placement-sources`, "GET", undefined, signal),
   placementCables: (layout: string, uid: string, signal?: AbortSignal) => request<PlacementCables>(`/layouts/${layout}/bundle-placements/${uid}/cables`, "GET", undefined, signal),
   cableReview: async (layout: string, signal?: AbortSignal, scope = "pilot") => decodeCableReview(await request<CableReview | IndexedReview>(`/layouts/${layout}/cable-review?scope=${scope}`, "GET", undefined, signal)),
-  manualBatch: async (layout: string, payload: {scope?: string; topology_revision: string; notes?: string; groups: Array<{group_uid: string; expected_version: string | null; segment_ids: string[]; start_tier: number; end_tier: number}>}, reset = false) => {
-    const result = await request<{review: CableReview | IndexedReview; updated_group_uids: string[]}>(`/layouts/${layout}/manual-routes/${reset ? "reset" : "batch"}`, "POST", payload);
-    return {...result, review: decodeCableReview(result.review)};
+  manualBatch: async (layout: string, payload: {scope?: string; topology_revision: string; notes?: string; groups: Array<{group_uid: string; expected_version: string | null; segment_ids: string[]; start_tier: number; end_tier: number}>}, reset = false, baseReview?:CableReview):Promise<ReviewMutationResult> => {
+    const options=payload.scope==='hall'&&baseReview?.review_revision?{response_mode:'changes',expected_review_revision:baseReview.review_revision}:{};
+    const result = await request<ReviewMutationWire>(`/layouts/${layout}/manual-routes/${reset ? "reset" : "batch"}`, "POST", {...payload,...options});
+    return result.review?{...result,review:decodeCableReview(result.review)}:result;
   },
   inventoryTestProfile: (layout: string) => request<{created_tier_count: number; created_opening_count: number; notes: string}>(`/layouts/${layout}/inventory-test-profile`, "POST"),
-  storageBatch: async (layout:string,payload:import("./types").StorageBatch) => {
-    const result=await request<{review:CableReview|IndexedReview;updated_group_uids:string[]}>(`/layouts/${layout}/cable-storage/batch`,"POST",payload);
-    return {...result,review:decodeCableReview(result.review)};
+  storageBatch: async (layout:string,payload:import("./types").StorageBatch,baseReview?:CableReview):Promise<ReviewMutationResult> => {
+    const options=payload.scope==='hall'&&baseReview?.review_revision?{response_mode:'changes',expected_review_revision:baseReview.review_revision}:{};
+    const result=await request<ReviewMutationWire>(`/layouts/${layout}/cable-storage/batch`,"POST",{...payload,...options});
+    return result.review?{...result,review:decodeCableReview(result.review)}:result;
   },
   testTiers: (layout: string) => request<{review: CableReview; created_tier_count: number}>(`/layouts/${layout}/manual-routes/test-tiers`, "POST"),
   initialize: (building: string) => request<ResolvedLayout>("/initialize-lbb01", "POST", { building_id: building }),
