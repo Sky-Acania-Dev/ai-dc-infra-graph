@@ -58,6 +58,7 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
                 key={cabinet.cabinet_uid}
                 className={`map-cabinet ${isSelected ? "is-selected" : ""} ${isAdded ? "is-added-selection" : ""} ${isRemoved ? "is-removed-selection" : ""} ${isConnected ? "is-connected" : ""} ${addedConnectionCount > 0 ? "is-added-connected" : ""} ${isLostConnection ? "is-lost-connection" : ""} ${isReducedConnection ? "is-reduced-connection" : ""} ${isDeviceSource ? "is-device-source" : ""} ${isDimmed ? "is-dimmed" : ""}`}
                 data-selectable={vacatedRackId ? undefined : "true"}
+                data-selection-kind={vacatedRackId ? undefined : "cabinet"}
                 aria-label={vacatedRackId ? `Rack ${vacatedRackId} · ${cabinet.category}` : `Select cabinet ${cabinetLabel} in ${cabinet.data_hall_id}`}
                 role={vacatedRackId ? "img" : "button"}
                 tabIndex={vacatedRackId ? undefined : 0}

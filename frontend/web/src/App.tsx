@@ -1811,6 +1811,7 @@ export function App() {
                   onViewProgress={openSelectionProgress}
                   showRoutes={showConceptualRoutes}
                   onShowRoutesChange={setShowConceptualRoutes}
+                  selectionMode={selectionMode}
                   cabinets={cabinets}
                   connectedDataHallCounts={connectedDataHallCounts}
                   dataHallBadges={groupDataHallBadges}

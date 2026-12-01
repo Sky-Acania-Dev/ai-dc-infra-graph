@@ -2,7 +2,7 @@ import type { OrderUnit } from "./bundleOrderTypes";
 import { useOrderedUnitCables } from "./useOrderedUnitCables";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { SelectionGesture } from "../App";
+import type { SelectionGesture, SelectionMode } from "../App";
 import { fetchCabinetLayout } from "../api";
 import type { CabinetLayoutItem } from "../types";
 import type { CableProgressSelection } from "../progress/progressData";
@@ -32,6 +32,7 @@ import { SectionCalloutHost } from "./sectionCalloutHost";
 import "./routing.css";
 
 type Props = {
+  selectionMode: SelectionMode;
   project: string; building: string; hall: string; selected: Set<string>; connected: Set<string>;
   onSelectCabinet: (uid: string, gesture: SelectionGesture) => void;
   onPrefetchCabinet: (uid: string) => void; onClearSelection: () => void; onOpenRouting?: () => void;
@@ -43,7 +44,7 @@ type Props = {
   tierHost: HTMLDivElement | null;
   onSectionGroupCountsChange: (counts: RoutingSectionGroupCounts | null) => void;
 };
-export function CabinetRoutingMap({ project, building, hall, selected, connected, onSelectCabinet, onPrefetchCabinet, onClearSelection, onOpenRouting, onViewProgress, canManage, cabinets, settings, renderCabinets, inspectorHost, pathwayInspectorHost, onInspectorActiveChange, onPathwayInspectorActiveChange, tierHost, onSectionGroupCountsChange }: Props) {
+export function CabinetRoutingMap({ project, building, hall, selected, connected, selectionMode, onSelectCabinet, onPrefetchCabinet, onClearSelection, onOpenRouting, onViewProgress, canManage, cabinets, settings, renderCabinets, inspectorHost, pathwayInspectorHost, onInspectorActiveChange, onPathwayInspectorActiveChange, tierHost, onSectionGroupCountsChange }: Props) {
   const physicalHall = physicalHallCode(project, hall);
   const { data, graph, loading, busy, error, mutate } = useRoutingLayout(project, building, physicalHall);
   const [tiers, setTiers] = useState(new Set<Tier>([1, 2, 3]));
@@ -184,6 +185,7 @@ export function CabinetRoutingMap({ project, building, hall, selected, connected
     {loading && !data ? <p>Loading pathways…</p> : !data ? <div className="routing-empty"><p>No routing layout is available for this hall. The standard cabinet map remains available.</p>{onOpenRouting && <button onClick={onOpenRouting}>Open routing configuration</button>}</div> : <>
       {!graph.nodes.length && <p className="routing-notice">Pathway guides shown; tier assignments and openings await configuration.</p>}
       <ConceptualRoutingMap key={data.layout.uid} data={data} graph={graph} tiers={tiers} selection={selection} settings={settings}
+        selectionMode={selectionMode} storageEditing={manual.storage.open}
         segments={segments} selectedSegmentId={segmentId ?? rackTrayUid}
         review={review} selectedReviewGroupUid={activeGroupUid} focusedReviewPairKey={focusedPairKey} selectionGroupUids={selectionGroupUids} summaryFilter={summaryFilter} cableTypeFilter={cableTypeFilter}
         manual={manual.editing ? {preview: manual.preview, segments: review?.planning_segments ?? [], append: manual.append, chooseSegments: manual.chooseSegments, disabled: manual.busy,

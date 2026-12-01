@@ -5,7 +5,8 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useI18n } from "../i18n";
 import { fdpRackPositions } from "../fdpRackPositions";
 import type { CabinetLayoutItem, ChangeOrderCabinetStats } from "../types";
-import type { SelectionGesture } from "../App";
+import type { SelectionGesture, SelectionMode } from "../App";
+import { preserveRackSelection } from "../hooks/mapSelectionGuard";
 import type { CableProgressSelection } from "../progress/progressData";
 import { CabinetGraphics } from "./CabinetGraphics";
 import { ViewerScaleSlider } from "./ViewerScaleSlider";
@@ -27,6 +28,7 @@ type NormalizedCabinetLayout = {
 };
 
 export type CabinetMapProps = {
+  selectionMode?: SelectionMode;
   canManage: boolean;
   routingInspectorHost: HTMLDivElement | null;
   pathwayInspectorHost: HTMLDivElement | null;
@@ -290,6 +292,7 @@ export function CabinetMap(props: CabinetMapProps) {
         </div>
       ) : null}
       {showRoutes ? <Suspense fallback={<p className="empty-state">Loading routing map…</p>}><CabinetRoutingMap project={project} building={building} hall={dataHall} selected={selectedCabinetUids} connected={connectedCabinetUids}
+        selectionMode={props.selectionMode ?? "single"}
         inspectorHost={props.routingInspectorHost} onInspectorActiveChange={props.onRoutingInspectorActiveChange}
         onPathwayInspectorActiveChange={props.onPathwayInspectorActiveChange}
         pathwayInspectorHost={props.pathwayInspectorHost}
@@ -304,6 +307,8 @@ export function CabinetMap(props: CabinetMapProps) {
         onPointerMove={event=>{if(!mapZoom.pinching.current)mapPan.onPointerMove(event);}}>
         <svg
           className="cabinet-map"
+          onClickCapture={event => preserveRackSelection(event, props.selectionMode ?? "single")}
+          onKeyDownCapture={event => {if (event.key === "Enter" || event.key === " ") preserveRackSelection(event, props.selectionMode ?? "single");}}
           width={width*mapZoom.scale}
           height={height*mapZoom.scale}
           viewBox={`0 0 ${width} ${height}`}

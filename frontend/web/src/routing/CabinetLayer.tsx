@@ -18,6 +18,7 @@ export function CabinetLayer({ tiles, scale, interaction, horizontal = false }: 
       const labelSize = horizontal ? Math.min(11 / scale, height * 0.7, width / (label.length * 0.65 + 0.5))
         : Math.min(11 / scale, width * 0.55, height / Math.max(2.5, label.length * 0.65));
       return <g key={cabinet.cabinet_uid} data-selectable={vacatedRackId ? undefined : "true"} role={vacatedRackId ? "img" : "button"}
+        data-selection-kind={vacatedRackId ? undefined : "cabinet"}
         tabIndex={vacatedRackId ? undefined : 0} aria-label={vacatedRackId ? `Rack ${label}` : `Select cabinet ${label} in ${cabinet.data_hall_id}`}
         className={`routing-inventory-cabinet ${selected ? "selected" : ""} ${connected ? "connected" : ""}`} opacity={tile.enabled ? 1 : 0.35}
         onClick={vacatedRackId ? undefined : event => { event.stopPropagation(); interaction.onSelect(cabinet, event); }}

@@ -16,8 +16,11 @@ import { focusedRouteGroups } from "./rackPairRoutes";
 import type { RoutingSummaryFilter, CableTypeFilter } from "./routingSummaryFilter";
 import type { CableReview, ResolvedLayout, RoutingGraph, Selection, Tier, ManualPreview, PlanningSegment, ReviewPath } from "./types";
 import type { RequiredRouteSegment } from "./sharedRoutePlanner";
+import type { SelectionMode } from "../App";
+import { preserveRackSelection } from "../hooks/mapSelectionGuard";
 
 type Props = { data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; selection: Selection; onSelect: (s: Selection) => void; initialSectionUid: string; cabinetInteraction: CabinetInteraction;
+  selectionMode?: SelectionMode; storageEditing?: boolean;
   settings: CabinetGraphicSettings & { hotAisleGap: number }; renderCabinets: (tiles: CabinetTile[]) => ReactNode;
   segments: ConceptualSegment[]; selectedSegmentId: string | null; onSelectSegment: (id: string) => void;
   review?: CableReview | null; selectedReviewGroupUid?: string | null; focusedReviewPairKey?: string | null; selectionGroupUids?: ReadonlySet<string> | null;
@@ -27,7 +30,7 @@ type Props = { data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; sele
   onOverview?: () => void;
   manual?: {preview: ManualPreview | null; segments: PlanningSegment[]; append: (ids: string[]) => void; chooseSegments: (ids: string[]) => void; disabled: boolean; required?:RequiredRouteSegment[]; batchPaths?:ReviewPath[]} | null;
 };
-export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, initialSectionUid, cabinetInteraction, settings, renderCabinets, segments, selectedSegmentId, onSelectSegment, review, selectedReviewGroupUid = null, focusedReviewPairKey = null, selectionGroupUids = null, summaryFilter = null, cableTypeFilter = null, onReviewAttachment, onOverview, manual }: Props) {
+export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, initialSectionUid, cabinetInteraction, settings, renderCabinets, segments, selectedSegmentId, onSelectSegment, review, selectedReviewGroupUid = null, focusedReviewPairKey = null, selectionGroupUids = null, summaryFilter = null, cableTypeFilter = null, onReviewAttachment, onOverview, manual, selectionMode = "single", storageEditing = false }: Props) {
   const display = useMemo(() => conceptualLayout(data, placeRoutingCabinets(data), settings), [data, settings]);
   // The view controller operates in SVG display units, not model inches.
   const v = useSchematicView(display.height, display.width, "cabinet-map");
@@ -69,7 +72,8 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
     </div>
     <svg ref={v.svgRef} className="routing-svg conceptual-svg" viewBox={`${v.view.x} ${v.view.y} ${v.view.w} ${v.view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label="Conceptual cabinet and pathway map, not to scale: SOUTH left, CENTRAL middle, NORTH right"
       onPointerDown={v.pointerDown} onPointerMove={v.pointerMove} onPointerUp={v.pointerUp} onPointerCancel={v.pointerUp}
-      onLostPointerCapture={v.lostPointerCapture} onClickCapture={v.clickCapture}
+      onLostPointerCapture={v.lostPointerCapture} onClickCapture={event => {v.clickCapture(event); if (!manual && !storageEditing) preserveRackSelection(event, selectionMode);}}
+      onKeyDownCapture={event => {if (!manual && !storageEditing && (event.key === "Enter" || event.key === " ")) preserveRackSelection(event, selectionMode);}}
       onClick={() => onSelect(null)}>
       {display.sections.map((section, i) => <g key={section.uid} className="conceptual-section">
         <rect x={crossStart} y={section.start} width={crossEnd - crossStart} height={section.end - section.start} fill={i % 2 ? "#f4f7fa" : "#fff"} />

@@ -1,6 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {attachMapZoomEvents} from "../src/hooks/mapZoomEvents.ts";
+import {preserveRackSelection} from "../src/hooks/mapSelectionGuard.ts";
+
+test("multi-rack selections survive row, route, junction, attachment and background activations",()=>{
+  const selected=new Set(['021','031']);
+  const activate=(target,mode,modifiers={})=>{
+    let stopped=false,prevented=false;
+    const event={target:{closest:()=>target==='cabinet'?{}:null},...modifiers,
+      preventDefault:()=>{prevented=true;},stopPropagation:()=>{stopped=true;}};
+    preserveRackSelection(event,mode);
+    if(!stopped){if(target==='cabinet')selected.add('801');else selected.clear();}
+    return {stopped,prevented};
+  };
+  for(const mode of ['multi','remove'])for(const target of ['row','segment','junction','attachment','background']){
+    assert.deepEqual(activate(target,mode),{stopped:true,prevented:true});
+    assert.deepEqual([...selected],['021','031']);
+  }
+  for(const modifiers of [{shiftKey:true},{ctrlKey:true},{metaKey:true}]){
+    assert.equal(activate('row','single',modifiers).stopped,true);
+    assert.deepEqual([...selected],['021','031']);
+  }
+  assert.equal(activate('cabinet','multi').stopped,false);
+  assert.deepEqual([...selected],['021','031','801']);
+  assert.equal(activate('row','single').stopped,false,'Pointer still opens the row inspector');
+  assert.equal(selected.size,0);
+});
 
 test("trackpad pinch is canceled only within the map and leaves outside page gestures untouched",()=>{
   const map=new EventTarget();map.getBoundingClientRect=()=>({left:100,top:50,width:400,height:300});
