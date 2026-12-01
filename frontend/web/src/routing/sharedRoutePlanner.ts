@@ -24,13 +24,19 @@ export function requiredRouteSegment(engine: ManualRouteEngine, ids: string[]): 
 }
 
 export function sharedRouteCacheKey(group:ReviewGroup,base:ManualDraft,required:RequiredRouteSegment[]) {
-  return JSON.stringify([group.source_cabinet_uid,group.destination_cabinet_uid,base.startTier,base.endTier,
-    ...(!required.length?[group.route?.load_ids,group.route?.maneuvers]:[])]);
+  return JSON.stringify([group.source_cabinet_uid,group.destination_cabinet_uid,base.startTier,base.endTier,base.routeBasis??'CURRENT',
+    ...(!required.length&&base.routeBasis!=='SHORTEST'?[group.route?.load_ids,group.route?.maneuvers]:[])]);
+}
+
+/** An explicit local reset keeps each group's chosen tiers and discards its previous route intent. */
+export function shortestRouteDrafts(groups:ReviewGroup[],drafts:Record<string,ManualDraft>):Record<string,ManualDraft> {
+  return Object.fromEntries(groups.map(group=>[group.uid,{ids:[],checkpoints:[],maneuvers:[],routeBasis:'SHORTEST',
+    startTier:drafts[group.uid]?.startTier??group.start_tier??1,endTier:drafts[group.uid]?.endTier??group.end_tier??1}]));
 }
 
 /** Tier-only edits retain the current physical chain where the selected layer supports it. */
 export function planTierOnlyRoute(engine:ManualRouteEngine,group:ReviewGroup,base:ManualDraft):SharedRouteResult {
-  const old=group.route;
+  const old=base.routeBasis==='SHORTEST'?null:group.route;
   let ids:string[]|null=null,stops=old?.maneuvers??[];
   if(old?.points[0].tier===base.startTier&&old.points.at(-1)?.tier===base.endTier)ids=[...old.load_ids];
   else if(old&&base.startTier===base.endTier) {

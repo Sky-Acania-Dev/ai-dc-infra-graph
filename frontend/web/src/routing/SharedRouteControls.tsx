@@ -35,7 +35,11 @@ export function SharedRouteControls({editor:e}:{editor:ManualRouteEditor}) {
         <button aria-label={`Remove required segment ${index+1}`} disabled={e.busy} onClick={()=>e.shared.remove(item.id)}>Remove</button>
       </div>
     </li>)}</ol>
-    {!required.length && <p className="routing-notice">Tier-only edits are planned without requiring a map click. Current physical routes are retained where the chosen tiers support them; otherwise review the shortest proposal before saving. Add stops to specify a different route.</p>}
+    {!required.length && <p className="routing-notice">{e.draft?.routeBasis==='SHORTEST'
+      ?'New A* shortest-path proposals use the selected endpoint tiers. Add new stops or save these proposals.'
+      :e.groups.some(group=>group.route_source==='MANUAL')
+        ?'The saved complete routes are loaded, but the original shared-click list was not stored. To discard those paths, choose Start over with A* shortest path above, then add new stops or save the shortest proposals.'
+        :'Tier-only edits are planned without requiring a map click. Current physical routes are retained where the chosen tiers support them; otherwise review the shortest proposal before saving. Add stops to specify a different route.'}</p>}
     <div className="manual-actions"><button disabled={!required.length || e.busy} onClick={e.undo}>Undo segment choice</button><button disabled={!required.length || e.busy} onClick={e.clearDraft}>Clear required segments</button></div>
     <p role="status" aria-live="polite">{pending ? `Planning locally · ${checked} / ${e.groups.length} groups checked…` : `${e.completed} / ${e.groups.length} routes ready${required.length?' through all required segments':''}`}</p>
     {Object.keys(errors).length > 0 && <div className="routing-error" role="alert"><b>Some groups need attention. The batch cannot be saved.</b><ul>{e.groups.filter(g=>errors[g.uid]).map(g=><li key={g.uid}><button onClick={()=>e.setActiveUid(g.uid)}>{groupLabel(g,labels)}</button><span>{errors[g.uid]}</span></li>)}</ul></div>}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { routingApi } from "./api";
 import { ManualRouteEngine, emptyDraft, sameRackPair } from "./manualRouteEngine";
 import { formatInches } from "./dimensions";
-import { MAX_MANUAL_GROUPS, MAX_SHARED_SEGMENTS, requiredRouteSegment, validatedBatchGroups, type RequiredRouteSegment, type RouteStopKind } from "./sharedRoutePlanner";
+import { MAX_MANUAL_GROUPS, MAX_SHARED_SEGMENTS, requiredRouteSegment, validatedBatchGroups, shortestRouteDrafts, type RequiredRouteSegment, type RouteStopKind } from "./sharedRoutePlanner";
 import { useSharedRoutePlanner } from "./useSharedRoutePlanner";
 import type { CableReview, ManualDraft, ReviewGroup } from "./types";
 import { useCableStorageEditor } from "./useCableStorageEditor";
@@ -73,6 +73,11 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
     setRevision(review.topology_revision); setActiveUid(chosen[0].uid); setEditing(true); setError(""); setMessage(""); setNotes("");
   };
   const cancel = () => {setEditing(false); setError(""); setMessage("Draft discarded. Saved routes are unchanged.");};
+  const startOverShortest=()=>{
+    if(!editing||busy||!groups.length)return;
+    setRequired([]);setMode('SHARED');setClickKind('VIA');setDrafts(shortestRouteDrafts(groups,drafts));setError('');
+    setMessage(`Started new A* shortest-path drafts for ${groups.length} selected groups. Selected endpoint tiers are retained. Saved routes change only after Save manual batch.`);
+  };
   const save = async () => {
     if (!confirmed || !layoutUid || !review || busy || !editing) return;
     // Recheck every full chain locally immediately before making the only route-write request.
@@ -111,7 +116,7 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
     toggle: (uid: string) => selectIds(selected.includes(uid) ? selected.filter(id=>id !== uid) : [...selected,uid]),
     selectShown: (shown: ReviewGroup[]) => selectIds([...new Set([...selected, ...shown.map(g=>g.uid)])]),
     retainSelected: (eligible:ReviewGroup[])=>{const ids=new Set(eligible.map(g=>g.uid));selectIds(selected.filter(uid=>ids.has(uid)));},
-    clearSelected: () => {if (!editing && !busy && !storage.open && !storage.busy) setSelected([]);}, begin, cancel, append, chooseSegments, chooseSegment: (id:string)=>chooseSegments([id]), save, reset,
+    clearSelected: () => {if (!editing && !busy && !storage.open && !storage.busy) setSelected([]);}, begin, cancel, append, chooseSegments, chooseSegment: (id:string)=>chooseSegments([id]), save, reset,startOverShortest,
     beginShared: ()=>begin(selected,true),
     reload: () => {cancel(); reload();},
     undo: () => {if(mode === "SHARED")setRequired(items=>items.slice(0,-1));else if (draft) {const size=draft.checkpoints.at(-1)??Math.max(0,draft.ids.length-1);change({...draft, ids: draft.ids.slice(0,size), checkpoints: draft.checkpoints.slice(0, -1),maneuvers:draft.maneuvers?.filter(m=>m.after_edge_index+(m.kind==='U_TURN'?1:0)<size)});}},

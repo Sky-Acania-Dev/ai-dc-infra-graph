@@ -14,6 +14,8 @@ export function ManualRouteBatchPanel({editor: e, canManage}: {editor: ManualRou
   return <section className="manual-batch-panel" aria-label="Batch manual route editor">
     <h4>{e.groups.length>1?'Batch route editor':'Route editor'}</h4>
     <p className="manual-batch-scope" role="status">Editing {e.groups.length} cable group{e.groups.length===1?'':'s'} across {new Set(e.groups.map(g=>JSON.stringify([g.source_cabinet_uid,g.destination_cabinet_uid].sort()))).size} rack pairs. All selected routes save together.</p>
+    <button disabled={e.busy||!e.groups.length} onClick={e.startOverShortest}>Start over with A* shortest path</button>
+    <p className="routing-notice">Clears route stops, U-turns and slack stops in the draft for every selected group, using its selected endpoint tiers. Save manual batch applies the new routes; Cancel leaves saved routes unchanged.</p>
     <div className="manual-route-mode" aria-label="Route editing mode">
       <button disabled={e.busy} aria-pressed={e.mode === "SHARED"} onClick={()=>e.setMode("SHARED")}>Shared required segments</button>
       <button disabled={e.busy} aria-pressed={e.mode !== "SHARED"} onClick={()=>e.setMode("INDIVIDUAL")}>Individual chains</button>

@@ -750,6 +750,8 @@ test("shared route editor shows required tiers, local progress, failures and an 
     shared:{required,pending:true,checked:1,results:{},errors:{}}};
   const pending=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor,canManage:true}));
   assert.match(pending,/Shared required segments/);assert.match(pending,/A\* connects each group&#x27;s own endpoints locally/);
+  assert.match(pending,/Start over with A\* shortest path/);
+  assert.match(pending,/Cancel leaves saved routes unchanged/);
   assert.match(pending,/Required tier for segment 1/);assert.match(pending,/Planning locally · 1 \/ 2 groups checked/);
   assert.match(pending,/class="manual-save" disabled=""/);assert.doesNotMatch(pending,/Fill remainder with A\*/);
   const failed=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor:{...editor,shared:{...editor.shared,pending:false,checked:2,errors:{second:'Missing enabled opening'}}},canManage:true}));

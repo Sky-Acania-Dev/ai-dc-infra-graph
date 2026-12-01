@@ -102,7 +102,7 @@ import { projectReviewPoint, reviewConnector, reviewGroupsForPart, visibleLine }
 import { schematicViewport } from "../src/routing/schematicViewport.ts";
 import { loadRoutingCableTable } from "../src/routing/routingCableDetails.ts";
 import { ManualRouteEngine } from "../src/routing/manualRouteEngine.ts";
-import { planSharedRoute, requiredRouteSegment, validatedBatchGroups, sharedRouteCacheKey } from "../src/routing/sharedRoutePlanner.ts";
+import { planSharedRoute, requiredRouteSegment, validatedBatchGroups, sharedRouteCacheKey, shortestRouteDrafts } from "../src/routing/sharedRoutePlanner.ts";
 import { reviewPairKey, rackPairCards, focusedRouteGroups, routeActionLabel } from "../src/routing/rackPairRoutes.ts";
 import { decodeCableReview,encodeReviewSummary } from "../src/routing/reviewEncoding.ts";
 import {validSummary,layoutSignature,SUMMARY_MAX_AGE_MS,SummaryLoadGate,readReviewSummary,writeReviewSummary} from "../src/routing/reviewSummaryCache.ts";
@@ -369,6 +369,45 @@ function manualFixture() {
   const segments = [edge('s-i', s, i), edge('i-n', i, n), edge('n-ne', n, ne), edge('n-tail', n, point('tail',0,-5)), edge('ne-end', ne, end), edge('s-c', s, c), edge('c-ce', c, ce), edge('ce-end', ce, end)];
   return {segments, group: {uid:'g',source_cabinet_uid:'source',destination_cabinet_uid:'destination'}, draft:{ids:[],checkpoints:[],startTier:1,endTier:1}};
 }
+
+test('explicit shortest-path reset discards saved detours and maneuvers only in the local draft',()=>{
+  const {segments,group,draft}=manualFixture(),c=segments.find(e=>e.id==='s-c').target;
+  segments.push({id:'extra',segment_id:'extra',label:'Storage tray',tier:1,edge_type:'PASSAGE',source:c,target:{...c,node_id:'storage-end',y_in:15},planar_length_in:5});
+  const engine=new ManualRouteEngine(segments);
+  group.route=planSharedRoute(engine,group,draft,[{...requiredRouteSegment(engine,['extra']),id:'old-turn',kind:'U_TURN'}]).path;
+  group.route_source='MANUAL';group.manual_version='prior-version';
+  const before=JSON.stringify(group),initial=planSharedRoute(engine,group,draft,[]);
+  assert.deepEqual(initial.path,group.route,'Reopening still preserves the complete manual route');
+  const reset=shortestRouteDrafts([group],{g:{...draft,ids:group.route.load_ids,maneuvers:group.route.maneuvers}});
+  const proposal=planSharedRoute(engine,group,reset.g,[]);
+  assert.equal(engine.isComplete(group,proposal.draft),true);
+  assert.ok(proposal.path.planar_length_in<group.route.planar_length_in);
+  assert.equal(proposal.path.maneuvers,undefined);assert.ok(!proposal.path.load_ids.includes('extra'));
+  assert.notEqual(sharedRouteCacheKey(group,draft,[]),sharedRouteCacheKey(group,reset.g,[]));
+  const update=validatedBatchGroups(engine,[group],{g:proposal.draft},{g:'prior-version'})[0];
+  assert.equal(update.expected_version,'prior-version');assert.equal(update.maneuvers,undefined);
+  assert.equal('routeBasis' in update,false,'The local reset flag is never sent as a persistence field');
+  assert.equal(JSON.stringify(group),before,'Reset/cancel never mutates the loaded saved assignment');
+});
+
+test('batch shortest reset preserves each rack pair and its independently selected endpoint tiers',()=>{
+  const {segments,group,draft}=manualFixture();
+  const upper=segments.map(e=>({...e,id:e.id+'-T2',tier:2,source:{...e.source,tier:2,node_id:e.source.node_id+'-T2'},target:{...e.target,tier:2,node_id:e.target.node_id+'-T2'}}));
+  const engine=new ManualRouteEngine([...segments,...upper]);
+  const second={...group,uid:'second',source_cabinet_uid:'middle'};
+  const drafts=shortestRouteDrafts([group,second],{g:{...draft,startTier:2,endTier:2},second:draft});
+  const first=planSharedRoute(engine,group,drafts.g,[]),other=planSharedRoute(engine,second,drafts.second,[]);
+  assert.ok(first.path.points.every(p=>p.tier===2));assert.ok(other.path.points.every(p=>p.tier===1));
+  assert.equal(first.path.points[0].cabinet_uid,'source');assert.equal(other.path.points[0].cabinet_uid,'middle');
+  assert.equal(validatedBatchGroups(engine,[group,second],{g:first.draft,second:other.draft},{g:'first-version',second:'second-version'}).length,2);
+});
+
+test('shortest reset cannot invent an unavailable tier or produce a saveable incomplete route',()=>{
+  const {segments,group,draft}=manualFixture(),engine=new ManualRouteEngine(segments);
+  const drafts=shortestRouteDrafts([group],{g:{...draft,startTier:3,endTier:3}});
+  assert.throws(()=>planSharedRoute(engine,group,drafts.g,[]),/endpoints need enabled/);
+  assert.throws(()=>validatedBatchGroups(engine,[group],drafts,{g:null}),/endpoints need enabled|Complete every/);
+});
 
 test('tier-only batches are complete without choosing any required segment',()=>{
   const {segments,group,draft}=manualFixture();
