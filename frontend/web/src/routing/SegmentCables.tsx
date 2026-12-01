@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { FdpRackLabels } from "../FdpRackLabels";
 import { ConnectionCard } from "../components/ConnectionCard";
 import type { InventoryCable } from "./types";
 import type { RoutingCableTableRequest } from "./routingCableDetails";
@@ -15,8 +16,11 @@ type Pair = {key: string; ends: [string, string]; cables: CableItem[]};
 const compare = (a: string, b: string) => a.localeCompare(b, undefined, {numeric: true});
 
 export function SegmentCables({inventoryCables = [], members = {}, onViewCables, bundleFilter, onClearFilter, loading, error}: Props) {
+  const fdpRackLabels = useContext(FdpRackLabels);
   const all: CableItem[] = [
-    ...inventoryCables.map(c => ({id: c.uid, type: c.cable_type, source: c.source_cabinet_id ?? "Unknown", destination: c.destination_cabinet_id ?? "Unknown", inventory: c})),
+    ...inventoryCables.map(c => ({id: c.uid, type: c.cable_type,
+      source: fdpRackLabels.get(c.source_cabinet_uid ?? "") ?? c.source_cabinet_id ?? "Unknown",
+      destination: fdpRackLabels.get(c.destination_cabinet_uid ?? "") ?? c.destination_cabinet_id ?? "Unknown", inventory: c})),
   ];
   const visible = filterCableMembers(all, bundleFilter?.uid ?? null, members)
     .sort((a, b) => compare(a.type, b.type) || compare(a.id, b.id));

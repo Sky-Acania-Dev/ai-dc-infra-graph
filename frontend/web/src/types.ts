@@ -135,6 +135,9 @@ export type CabinetLayoutItem = {
   cabinet_uid: string;
   data_hall_id: string;
   cabinet_id: string;
+  rack_tag?: string | null;
+  fdp_nearest_rack_id?: string | null;
+  fdp_nearest_rack_basis?: string | null;
   category: string;
   cabinet_group: string;
   lifecycle_status: string;
@@ -195,6 +198,35 @@ export type CabinetDetailResponse = {
   change_operations: Operation[];
 };
 
+export type PlannedFdpCircuitPage = {
+  cabinet_uid: string;
+  source_version: string | null;
+  total_circuits: number;
+  offset: number;
+  limit: number;
+  circuits: Array<{
+    cable_uid: string;
+    cable_type: string;
+    fdp_port: string;
+    switch_port_uid: string;
+    peer_fdp_port: string;
+    peer_switch_port_uid: string;
+  }>;
+};
+
+export type PlannedFdpConnection = {
+  target_cabinet_uid: string;
+  target_category: string;
+  target_cabinet_group: string;
+  total_circuits: number;
+  cable_type_counts: Record<string, number>;
+};
+
+export type PlannedFdpConnectionsResponse = {
+  source_version: string | null;
+  connections: PlannedFdpConnection[];
+};
+
 export type CabinetConnectionSummaryResponse = {
   cabinet_uid: string;
   intra_cabinet_connection: CabinetConnection | null;
@@ -215,6 +247,10 @@ export type CabinetCableDetail = {
   note: string;
   a_port_uid: string;
   z_port_uid: string;
+  a_cabinet_uid?: string | null;
+  z_cabinet_uid?: string | null;
+  a_port_name?: string | null;
+  z_port_name?: string | null;
   a_optic: string;
   z_optic: string;
   change_status: "green" | "yellow" | "red" | "cyan" | "replaced";

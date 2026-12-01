@@ -3,7 +3,7 @@ import { categoryColor, labelColors } from "../colors";
 import type { CabinetLayoutItem, ChangeOrderCabinetStats } from "../types";
 import type { CabinetMapProps } from "./CabinetMap";
 
-export type CabinetGraphicPosition = { cabinet: CabinetLayoutItem; x: number; y: number };
+export type CabinetGraphicPosition = { cabinet: CabinetLayoutItem; x: number; y: number; vacatedRackId?: string };
 export type CabinetGraphicSettings = { cellWidth: number; cellHeight: number; cabinetIdFontSize: number; cabinetTypeFontSize: number };
 type Props = Pick<CabinetMapProps, "selectedCabinetUid" | "selectedCabinetUids" | "selectedDeviceCabinetUid" | "connectedCabinetUids" | "connectedCabinetCounts" | "addedCabinetUids" | "removedCabinetUids" | "addedConnectedCabinetCounts" | "reducedConnectedCabinetCounts" | "lostConnectedCabinetUids" | "isDeviceMode" | "progressDisplay" | "changeOrderStats" | "onSelectCabinet" | "onPrefetchCabinet"> & { positions: CabinetGraphicPosition[]; settings: CabinetGraphicSettings };
 
@@ -13,7 +13,7 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
   addedConnectedCabinetCounts, reducedConnectedCabinetCounts, lostConnectedCabinetUids,
   isDeviceMode, progressDisplay, changeOrderStats, onSelectCabinet, onPrefetchCabinet }: Props) {
   const hasSelection = selectedCabinetUids.size > 0;
-  const primaryFrame = positions.find(p => p.cabinet.cabinet_uid === selectedCabinetUid);
+  const primaryFrame = positions.find(p => !p.vacatedRackId && p.cabinet.cabinet_uid === selectedCabinetUid);
   const prefetchTimeoutRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (prefetchTimeoutRef.current !== null) window.clearTimeout(prefetchTimeoutRef.current);
@@ -27,10 +27,10 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
     prefetchTimeoutRef.current = window.setTimeout(() => { prefetchTimeoutRef.current = null; onPrefetchCabinet(uid); }, 250);
   }
   return <g className="cabinet-graphics">
-          {positions.map(({ cabinet, x, y }) => {
+          {positions.map(({ cabinet, x, y, vacatedRackId }) => {
             const fill = categoryColor(cabinet.category);
             const label = labelColors(fill);
-            const isSelected = selectedCabinetUids.has(cabinet.cabinet_uid);
+            const isSelected = !vacatedRackId && selectedCabinetUids.has(cabinet.cabinet_uid);
             const isDeviceSource = isDeviceMode && cabinet.cabinet_uid === selectedDeviceCabinetUid;
             const isAdded = addedCabinetUids.has(cabinet.cabinet_uid);
             const isRemoved = removedCabinetUids.has(cabinet.cabinet_uid);
@@ -44,7 +44,9 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
             const isAddedOnlyNeighbor = addedConnectionCount > 0 && connectedSourceCount === 0 && !isSelected && !isAdded && !isRemoved;
             const isDimmed = (hasSelection && !isSelected && !isConnected) || isAdded || isAddedOnlyNeighbor || (isLostConnection && !isSelected);
             const cabinetChangeStats = changeOrderStats.get(cabinet.cabinet_uid) ?? emptyChangeOrderStats();
-            const cabinetTypeLabel = progressDisplay === "text" ? cabinet.category : "";
+            const cabinetLabel = vacatedRackId ?? cabinet.rack_tag ?? cabinet.cabinet_id;
+            const cabinetIdFit = fitSvgText(cabinetLabel, settings.cabinetIdFontSize, settings.cellWidth - 4);
+            const cabinetTypeLabel = progressDisplay === "text" || vacatedRackId ? cabinet.category : "";
             const cabinetTypeFit = fitSvgText(
               cabinetTypeLabel,
               settings.cabinetTypeFontSize,
@@ -55,23 +57,23 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
               <g
                 key={cabinet.cabinet_uid}
                 className={`map-cabinet ${isSelected ? "is-selected" : ""} ${isAdded ? "is-added-selection" : ""} ${isRemoved ? "is-removed-selection" : ""} ${isConnected ? "is-connected" : ""} ${addedConnectionCount > 0 ? "is-added-connected" : ""} ${isLostConnection ? "is-lost-connection" : ""} ${isReducedConnection ? "is-reduced-connection" : ""} ${isDeviceSource ? "is-device-source" : ""} ${isDimmed ? "is-dimmed" : ""}`}
-                data-selectable="true"
-                aria-label={`Select cabinet ${cabinet.cabinet_id} in ${cabinet.data_hall_id}`}
-                role="button"
-                tabIndex={0}
-                onClick={(event) => {
+                data-selectable={vacatedRackId ? undefined : "true"}
+                aria-label={vacatedRackId ? `Rack ${vacatedRackId} · ${cabinet.category}` : `Select cabinet ${cabinetLabel} in ${cabinet.data_hall_id}`}
+                role={vacatedRackId ? "img" : "button"}
+                tabIndex={vacatedRackId ? undefined : 0}
+                onClick={vacatedRackId ? undefined : (event) => {
                   event.stopPropagation();
                   onSelectCabinet(cabinet.cabinet_uid, event);
                 }}
-                onKeyDown={(event) => {
+                onKeyDown={vacatedRackId ? undefined : (event) => {
                   if (event.key === "Enter" || event.key === " ") onSelectCabinet(cabinet.cabinet_uid, event);
                 }}
-                onFocus={() => onPrefetchCabinet(cabinet.cabinet_uid)}
-                onPointerEnter={() => scheduleCabinetPrefetch(cabinet.cabinet_uid)}
-                onPointerLeave={clearCabinetPrefetch}
+                onFocus={vacatedRackId ? undefined : () => onPrefetchCabinet(cabinet.cabinet_uid)}
+                onPointerEnter={vacatedRackId ? undefined : () => scheduleCabinetPrefetch(cabinet.cabinet_uid)}
+                onPointerLeave={vacatedRackId ? undefined : clearCabinetPrefetch}
               >
                 <rect className="cabinet-rect" x={x} y={y} width={settings.cellWidth - 2} height={settings.cellHeight - 2} fill={fill}>
-                  <title>{`${cabinet.cabinet_uid}\n${cabinet.category}\n${cabinet.cabinet_group}`}</title>
+                  <title>{vacatedRackId ? `Rack ${vacatedRackId}\n${cabinet.category}` : [cabinet.rack_tag, cabinet.cabinet_uid, cabinet.category, cabinet.cabinet_group].filter(Boolean).join("\n")}</title>
                 </rect>
                 <rect
                   className="cabinet-state-frame"
@@ -94,9 +96,11 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
                   y={y + settings.cellHeight * 0.38}
                   fill={label.fill}
                   stroke={label.stroke}
-                  style={{ fontSize: settings.cabinetIdFontSize, fill: label.fill }}
+                  textLength={cabinet.rack_tag ? cabinetIdFit.textLength : undefined}
+                  lengthAdjust="spacingAndGlyphs"
+                  style={{ fontSize: cabinet.rack_tag ? cabinetIdFit.fontSize : settings.cabinetIdFontSize, fill: label.fill }}
                 >
-                  {cabinet.cabinet_id}
+                  {cabinetLabel}
                 </text>
                 <text
                   className="cabinet-type"
@@ -110,7 +114,7 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
                 >
                   {cabinetTypeLabel}
                 </text>
-                {progressDisplay !== "text" && (progressDisplay !== "change_orders" || cabinetChangeStats.total > 0) ? (
+                {!vacatedRackId && progressDisplay !== "text" && (progressDisplay !== "change_orders" || cabinetChangeStats.total > 0) ? (
                   <ProgressBar
                     x={x + 2}
                     y={y + settings.cellHeight * 0.53}
@@ -141,7 +145,8 @@ export function CabinetGraphics({ positions, settings, selectedCabinetUid, selec
               rx={Math.max(3.5, settings.cellHeight * 0.16)}
             />
           ) : null}
-          {positions.map(({ cabinet, x, y }) => {
+          {positions.map(({ cabinet, x, y, vacatedRackId }) => {
+            if (vacatedRackId) return null;
             const reducedConnectionCount = reducedConnectedCabinetCounts.get(cabinet.cabinet_uid) ?? 0;
             const isReducedConnection = reducedConnectionCount > 0;
             const connectedSourceCount = connectedCabinetCounts.get(cabinet.cabinet_uid) ?? 0;

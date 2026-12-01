@@ -3,6 +3,9 @@ from __future__ import annotations
 from enum import StrEnum
 
 
+FDP_MEGA_TRUNK_TYPE = "FDP mega trunk"
+
+
 class ConnectorType(StrEnum):
     CAT6 = "CAT6"
     LC = "LC"

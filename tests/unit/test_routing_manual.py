@@ -128,6 +128,43 @@ class ManualRouteTests(unittest.TestCase):
         self.assertEqual(route['vertical_transition_count'], 0)
         self.assertGreater(route['planar_length_in'], self.group['route']['planar_length_in'])
 
+    def test_batch_accepts_different_rack_pairs_and_preserves_unselected_manual_routes(self):
+        for c in self.data['cabinets']:
+            self.case.session.add(db.Cabinet(uid=c['cabinet_uid'], project_uid='LBB01', building_uid='LBB01:A',
+                room_uid='LBB01:A:DH1-1', cabinet_id=c['cabinet_id']))
+        untouched = next(g for g in self.review['groups'] if g['cable_type'] == 'CAT6')
+        path = untouched['route']
+        points, _ = validate_chain(self.planner, untouched['source_cabinet_uid'], untouched['destination_cabinet_uid'], path['load_ids'], complete=True)
+        preserved = RoutingManualCableRoute(uid='keep-manual', routing_layout_uid=self.case.uid,
+            source_cabinet_uid=untouched['source_cabinet_uid'], destination_cabinet_uid=untouched['destination_cabinet_uid'],
+            cable_type=untouched['cable_type'], legs=chain_legs(self.planner, points, path['load_ids']), start_tier=1, end_tier=1,
+            revision=4, version='keep-version', updated_by='tech', notes='Keep this route')
+        self.case.session.add(preserved)
+        self.case.session.commit()
+        original_legs = copy.deepcopy(preserved.legs)
+        selected = [g for g in self.review['groups'] if g['cable_type'] != 'CAT6']
+        self.assertEqual(len({g['source_cabinet_uid'] for g in selected}), 2)
+        payload = dict(topology_revision=self.review['topology_revision'], notes='Shared segments with individual approaches',
+            groups=[dict(group_uid=g['uid'], expected_version=None, segment_ids=g['route']['load_ids'], start_tier=1, end_tier=1) for g in selected])
+        base = f'/routing/layouts/{self.case.uid}'
+        with patch('backend.api.routing.session_factory', return_value=self.case.factory), \
+             patch('backend.services.routing_cable_review.resolved_layout', return_value=self.data), \
+             patch('backend.services.routing_cable_review.inventory_cables', return_value=self.cables):
+            client = TestClient(app)
+            bad = copy.deepcopy(payload)
+            bad['groups'][1]['segment_ids'] = bad['groups'][0]['segment_ids']
+            self.assertEqual(client.post(base + '/manual-routes/batch', json=bad).status_code, 422)
+            self.assertEqual(len(client.get(base + '/manual-routes').json()), 1)
+            response = client.post(base + '/manual-routes/batch', json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            stored = client.get(base + '/manual-routes').json()
+            self.assertEqual(len(stored), 3)
+            keep = next(row for row in stored if row['uid'] == 'keep-manual')
+            self.assertEqual((keep['version'], keep['revision'], keep['notes'], keep['legs']),
+                             ('keep-version', 4, 'Keep this route', original_legs))
+            groups = response.json()['review']['groups']
+            self.assertTrue(all(g['manual_status'] == 'VALID' for g in groups))
+
     def test_batch_api_atomicity_versioning_permissions_manual_precedence_and_reset(self):
         for c in self.data['cabinets']:
             self.case.session.add(db.Cabinet(uid=c['cabinet_uid'], project_uid='LBB01', building_uid='LBB01:A',

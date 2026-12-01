@@ -13,11 +13,14 @@ import { occupationLabel } from "./occupation";
 import type { SectionDisplayMode } from "./SectionOccupationDiagram";
 import { directionName } from "./sectionDirections";
 import { JunctionInspector } from "./JunctionInspector";
+import { ProgressDashboardButton } from "../progress/ProgressDashboardButton";
 
-export function PathwayInspector({ data, graph, selection, segment, selectedEdge, attachmentUid, canManage, busy, mutate, onSelect, onOpenRouting, selectedPlacementUid, onSelectPlacement, reviewGroupCount = 0, reviewLoads = [], overview, onSelectJunctionGroup, onSelectCableUnit }: {
+export function PathwayInspector({ data, graph, selection, segment, selectedEdge, attachmentUid, canManage, busy, mutate, onSelect, onOpenRouting, onViewProgress, progressLoading, selectedPlacementUid, onSelectPlacement, reviewGroupCount = 0, reviewLoads = [], overview, onSelectJunctionGroup, onSelectCableUnit }: {
   data: ResolvedLayout; graph: RoutingGraph; selection: Selection; segment: ConceptualSegment | null | undefined; selectedEdge?: GraphEdge;
   attachmentUid: string | null; canManage: boolean; busy: boolean;
-  mutate: Mutate; onSelect: (selection: Selection) => void; onOpenRouting: () => void;
+  mutate: Mutate; onSelect: (selection: Selection) => void; onOpenRouting?: () => void;
+  onViewProgress?: () => void;
+  progressLoading?: boolean;
   selectedPlacementUid: string | null; onSelectPlacement: (uid: string | null) => void;
   reviewGroupCount?: number;
   reviewLoads?: ReviewLoad[];
@@ -25,6 +28,10 @@ export function PathwayInspector({ data, graph, selection, segment, selectedEdge
   onSelectJunctionGroup?:(uid:string|null)=>void;
   onSelectCableUnit?:(unit:OrderUnit|null)=>void;
 }) {
+  const progressHeader = (label: string) => <div className="pane-progress-heading">
+    <span className="eyebrow">{label}</span>
+    {onViewProgress && <ProgressDashboardButton disabled={progressLoading} onClick={onViewProgress} />}
+  </div>;
   const row = attachmentUid ? data.geometry.cabinet_rows.find(r => r.existing_cabinet_uids.includes(attachmentUid))
     : selection?.kind === "row" ? data.geometry.cabinet_rows.find(r => r.uid === selection.uid) : undefined;
   const route = data.geometry.cross_routes.find(r => r.uid === (segment?.cross_route_uid ?? (selection?.kind === "cross" ? selection.uid : undefined)));
@@ -57,9 +64,36 @@ export function PathwayInspector({ data, graph, selection, segment, selectedEdge
   const placement = data.bundle_placements?.find(p => p.uid === selectedBlockUid);
   const marking = active ? annotationFor(data, active, selectedEdge?.tier ?? null) : undefined;
   const field = (name: string, value: string) => <div key={name}><dt>{name}</dt><dd title={value}>{value}</dd></div>;
-  if(selection?.kind==="node"&&node)return <aside className="side-pane routing-page routing-side routing-pathway-inspector" aria-label="Pathway metadata and geometry"><JunctionInspector data={data} graph={graph} node={node} canManage={canManage} busy={busy} mutate={mutate} onSelectGroup={onSelectJunctionGroup} onSelectUnit={onSelectCableUnit} sectionMode={sectionMode} onSectionModeChange={setSectionMode}/>{reviewGroupCount>0&&<p className="actual-review-notice">{reviewGroupCount} actual type/rack-pair groups use this junction.</p>}{model&&<details open className="junction-passage-tier-sections"><summary>Passage tier sections</summary><TierSectionDiagrams data={data} model={model} canManage={canManage} onSelectGroup={onSelectJunctionGroup} onSelectUnit={onSelectCableUnit} selectedPlacementUid={selectedPlacementUid} mode={sectionMode} onModeChange={setSectionMode} reversed={reversed} onReverse={()=>setReversed(v=>!v)} onSelectPlacement={onSelectPlacement}/></details>}</aside>;
+  const tray = data.rack_trays?.find(item => item.uid === selectedEdge?.rack_tray_uid);
+  if (tray) return <aside className="side-pane routing-page routing-side routing-pathway-inspector" aria-label="Rack tray details">
+    {progressHeader("DH1-3 · Pathway inspection")}
+    <h3>{tray.label}</h3>
+    <dl className="routing-generic-info">
+      {field("Tier", "Tier 1 · Bottom")}
+      {field("Connections", `Row-tier jumpers at racks ${tray.source.cabinet_id} and ${tray.target.cabinet_id}`)}
+      {field("Planar pathway length", `${formatInches(tray.planar_length_in)} · schematic`)}
+      {field("Width", tray.width_in == null ? "Unmeasured" : formatInches(tray.width_in))}
+      {field("Elevation", tray.elevation_in == null ? "Unmeasured" : `${formatInches(tray.elevation_in)} AFF`)}
+      {field("Cable groups", reviewGroupCount.toLocaleString())}
+    </dl>
+  </aside>;
+  if (selection?.kind === "node" && node?.node_type === "RACK_TRAY_JUNCTION") {
+    const jumpers = graph.edges.filter(edge => edge.edge_type === "VERTICAL" && edge.vertical_transition_uid &&
+      graph.nodes.some(end => end.cabinet_uid === node.cabinet_uid && end.id === edge.source_node_id));
+    const trays = data.rack_trays?.filter(item => item.source.cabinet_uid === node.cabinet_uid || item.target.cabinet_uid === node.cabinet_uid);
+    return <aside className="side-pane routing-page routing-side routing-pathway-inspector" aria-label="Rack jumper details">
+      {progressHeader("DH1-3 · Pathway inspection")}
+      <h3>{node.label} jumper</h3>
+      <dl className="routing-generic-info">
+        {field("Tier changes", jumpers.map(edge => `Tier ${edge.lower_tier} ↔ Tier ${edge.upper_tier}`).join(" · "))}
+        {field("Tier 1 tray", trays?.map(item => item.label).join(" · ") ?? "—")}
+        {field("Cable groups", reviewGroupCount.toLocaleString())}
+      </dl>
+    </aside>;
+  }
+  if(selection?.kind==="node"&&node?.passage_band_uid)return <aside className="side-pane routing-page routing-side routing-pathway-inspector" aria-label="Pathway metadata and geometry">{progressHeader("Pathway inspection")}<JunctionInspector data={data} graph={graph} node={node} canManage={canManage} busy={busy} mutate={mutate} onSelectGroup={onSelectJunctionGroup} onSelectUnit={onSelectCableUnit} sectionMode={sectionMode} onSectionModeChange={setSectionMode}/>{reviewGroupCount>0&&<p className="actual-review-notice">{reviewGroupCount} actual type/rack-pair groups use this junction.</p>}{model&&<details open className="junction-passage-tier-sections"><summary>Passage tier sections</summary><TierSectionDiagrams data={data} model={model} canManage={canManage} onSelectGroup={onSelectJunctionGroup} onSelectUnit={onSelectCableUnit} selectedPlacementUid={selectedPlacementUid} mode={sectionMode} onModeChange={setSectionMode} reversed={reversed} onReverse={()=>setReversed(v=>!v)} onSelectPlacement={onSelectPlacement}/></details>}</aside>;
   return <aside className="side-pane routing-page routing-side routing-pathway-inspector" aria-label="Pathway metadata and geometry">
-    <span className="eyebrow">Pathway inspection</span>
+    {progressHeader("Pathway inspection")}
     {!selection && !segment && !attachmentUid && overview}
     {active && model ? <>
       <h3 className="compact-pathway-title">{attachmentUid ? `Cabinet ${data.cabinets.find(c => c.cabinet_uid === attachmentUid)?.cabinet_id} · ${active.label}` : active.label}</h3>
@@ -86,7 +120,7 @@ export function PathwayInspector({ data, graph, selection, segment, selectedEdge
         </>}
       </details>}
       <details className="section-configuration"><summary>Segment markings / references</summary><SegmentDetails key={`${active.id}:${data.segment_annotations.map(a => a.updated_at).join()}`} data={data} segment={active} tier={selectedEdge?.tier ?? null} canManage={canManage} busy={busy} mutate={mutate} /></details>
-      <button className="compact-geometric-link" onClick={onOpenRouting}>Open geometric routing view</button>
+      {onOpenRouting && <button className="compact-geometric-link" onClick={onOpenRouting}>Open geometric routing view</button>}
     </> : <>
     {attachmentUid ? <>
       <h3>Cabinet {data.cabinets.find(c => c.cabinet_uid === attachmentUid)?.cabinet_id} cold-side attachment</h3>
@@ -109,9 +143,10 @@ export function PathwayInspector({ data, graph, selection, segment, selectedEdge
         {field("Longitudinal extent", formatInches(data.geometry.hall_length_in))}
         {field("Row-pair module", formatInches(data.layout.row_pair_module_in))}
         {field("Extra section gap", formatInches(data.layout.section_extra_gap_in))}
+        {field("Section boundary bay", formatInches(data.layout.row_pair_module_in + data.layout.section_extra_gap_in))}
         {data.geometry.bands.filter(b => b.kind === "PASSAGE").map(b => field(`${b.code} width`, formatInches(b.width_in)))}</dl>
       <p className="routing-notice">Stored dimensions are integer inches. Conceptual screen spacing is independent; unknown tier elevations remain unset.</p>
-      <button onClick={onOpenRouting}>Open geometric routing view</button>
+      {onOpenRouting && <button onClick={onOpenRouting}>Open geometric routing view</button>}
     </details>
     </>}
   </aside>;

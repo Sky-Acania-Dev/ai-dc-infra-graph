@@ -274,6 +274,7 @@ class RoutingBundleContents(LayoutChild, Base):
     grid_columns: Mapped[int] = mapped_column(Integer, default=12)
     grid_rows: Mapped[int] = mapped_column(Integer, default=8)
     units: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    pair_grid: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     notes: Mapped[str | None] = mapped_column(Text)
 
 

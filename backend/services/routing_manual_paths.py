@@ -83,6 +83,9 @@ def chain_legs(planner, points, ids):
             legs.append(dict(vertical_transition_uid=edge['vertical_transition_uid'], from_tier=a[2], to_tier=b[2]))
             continue
         span = planner.span_by_id[planner.edges[eid]['segment_id']]
+        if edge['edge_type'] == 'RACK_TRAY':
+            legs.append(dict(rack_tray_uid=span['rack_tray_uid']))
+            continue
         passage = span['passage_band_uid']
         leg = dict(passage_band_uid=passage, cross_route_uid=span['cross_route_uid'], tier=a[2], start_in=a[0 if passage else 1], end_in=b[0 if passage else 1])
         if legs and all(legs[-1].get(k) == leg[k] for k in ('passage_band_uid', 'cross_route_uid', 'tier')) and legs[-1]['end_in'] == leg['start_in']:
@@ -96,6 +99,12 @@ def resolve_legs(planner, source, destination, legs, start_tier=1, end_tier=1):
     """Rebuild a saved chain after harmless graph subdivisions; never reroute invalid intent."""
     ids = []
     for leg in legs:
+        if uid := leg.get('rack_tray_uid'):
+            edge = planner.edges.get(uid)
+            if not edge or edge['edge_type'] != 'RACK_TRAY':
+                raise RoutingConfigurationError('A saved rack tray link is no longer connected.')
+            ids.append(uid)
+            continue
         if leg.get('vertical_transition_uid'):
             matches = [e for e in planner.edges.values() if e['edge_type'] == 'VERTICAL' and e['vertical_transition_uid'] == leg['vertical_transition_uid']
                        and {e['source'][2], e['target'][2]} == {leg['from_tier'], leg['to_tier']}]

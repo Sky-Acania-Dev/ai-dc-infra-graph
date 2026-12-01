@@ -13,7 +13,8 @@ import { ManualRouteLayer } from "./ManualRouteLayer";
 import { projectReviewPoint, reviewConnector, visibleLine } from "./cableReviewProjection";
 import { focusedRouteGroups } from "./rackPairRoutes";
 import type { RoutingSummaryFilter, CableTypeFilter } from "./routingSummaryFilter";
-import type { CableReview, ResolvedLayout, RoutingGraph, Selection, Tier, ManualPreview, PlanningSegment } from "./types";
+import type { CableReview, ResolvedLayout, RoutingGraph, Selection, Tier, ManualPreview, PlanningSegment, ReviewPath } from "./types";
+import type { RequiredRouteSegment } from "./sharedRoutePlanner";
 
 type Props = { data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; selection: Selection; onSelect: (s: Selection) => void; initialSectionUid: string; cabinetInteraction: CabinetInteraction;
   settings: CabinetGraphicSettings & { hotAisleGap: number }; renderCabinets: (tiles: CabinetTile[]) => ReactNode;
@@ -23,7 +24,7 @@ type Props = { data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; sele
   summaryFilter?: RoutingSummaryFilter | null;
   cableTypeFilter?: CableTypeFilter | null;
   onOverview?: () => void;
-  manual?: {preview: ManualPreview | null; segments: PlanningSegment[]; append: (ids: string[]) => void; chooseSegments: (ids: string[]) => void; disabled: boolean} | null;
+  manual?: {preview: ManualPreview | null; segments: PlanningSegment[]; append: (ids: string[]) => void; chooseSegments: (ids: string[]) => void; disabled: boolean; required?:RequiredRouteSegment[]; batchPaths?:ReviewPath[]} | null;
 };
 export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, initialSectionUid, cabinetInteraction, settings, renderCabinets, segments, selectedSegmentId, onSelectSegment, review, selectedReviewGroupUid = null, focusedReviewPairKey = null, selectionGroupUids = null, summaryFilter = null, cableTypeFilter = null, onReviewAttachment, onOverview, manual }: Props) {
   const display = useMemo(() => conceptualLayout(data, placeRoutingCabinets(data), settings), [data, settings]);
@@ -35,7 +36,7 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
     const section = display.sections.find(s => s.uid === focusUid);
     if (section) v.focusSection(section.start, section.end); else v.fit();
   }, [focusUid, display]);
-  const selectedCabinet = display.cabinets.find(c => cabinetInteraction.selected.has(c.cabinet.cabinet_uid));
+  const selectedCabinet = display.cabinets.find(c => !c.vacatedRackId && cabinetInteraction.selected.has(c.cabinet.cabinet_uid));
   const selected = (kind: string, uid: string) => selection?.kind === kind && selection.uid === uid;
   const crossStart = display.passages[0]?.x ?? 0, crossEnd = display.passages.at(-1)?.x ?? 0;
   const cabinetFocus = cabinetInteraction.selected.size > 0;
@@ -60,15 +61,16 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
       {review && <button onClick={() => v.focusBounds(display.cabinets.filter(c => review.cabinet_uids.includes(c.cabinet.cabinet_uid)).flatMap(c => [{x:c.x,y:c.y-25}, {x:c.x+c.width,y:c.y+c.height+25}]), 55)}>Focus actual cable rows</button>}
       {reviewPoints.length > 0 && <button onClick={() => v.focusBounds(reviewPoints, 65)}>{cabinetFocus ? "Focus selected cabinet connections" : focusedReviewPairKey ? "Focus rack pair" : selectedReviewGroupUid ? "Focus cable group" : "Focus selected routes"}</button>}
       {manual?.preview && <button onClick={() => v.focusBounds([...manual.preview!.prefix.points, ...(manual.preview!.suggestion?.points ?? []), manual.preview!.destination].flatMap(p => {const point = projectReviewPoint(data, display, p); return point ? [point] : [];}), 80)}>Focus manual draft</button>}
-      <span>Conceptual · Not to scale · Drag blank space to pan</span>
+      <span>Conceptual · Not to scale · Drag to pan · Pinch to zoom</span>
       {!cabinetFocus && !selectedReviewGroupUid && !focusedReviewPairKey && selectionGroupUids != null && <span className="cabinet-route-focus" role="status">{reviewGroups.length ? `${reviewGroups.length.toLocaleString()} cable groups passing through selection · complete routes in color` : "No routed cables pass through this selection"}</span>}
       {cabinetFocus && <span className="cabinet-route-focus" role="status">{cabinetInteraction.selected.size} selected cabinet{cabinetInteraction.selected.size === 1 ? "" : "s"} · connected cables in color</span>}
       </div></details>
     </div>
     <svg ref={v.svgRef} className="routing-svg conceptual-svg" viewBox={`${v.view.x} ${v.view.y} ${v.view.w} ${v.view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label="Conceptual cabinet and pathway map, not to scale: SOUTH left, CENTRAL middle, NORTH right"
       onPointerDown={v.pointerDown} onPointerMove={v.pointerMove} onPointerUp={v.pointerUp} onPointerCancel={v.pointerUp}
+      onLostPointerCapture={v.lostPointerCapture} onClickCapture={v.clickCapture}
       onWheel={event => { event.preventDefault(); v.zoom(event.deltaY < 0 ? 0.85 : 1.18, v.point(event.clientX, event.clientY)); }}
-      onClick={() => { if (!v.suppressClick.current) onSelect(null); v.suppressClick.current = false; }}>
+      onClick={() => onSelect(null)}>
       {display.sections.map((section, i) => <g key={section.uid} className="conceptual-section">
         <rect x={crossStart} y={section.start} width={crossEnd - crossStart} height={section.end - section.start} fill={i % 2 ? "#f4f7fa" : "#fff"} />
         <text x={(crossStart + crossEnd) / 2} y={section.start + 16} textAnchor="middle" fontSize={Math.min(18, 11 / v.scale)} fontWeight="700">{section.name}</text>
@@ -89,7 +91,7 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
         const station = data.geometry.cross_routes.find(r => r.uid === segment.cross_route_uid)?.station_in ?? 0;
         const a = { x: display.passageX.get(passage ?? segment.from_passage_band_uid!) ?? 0, y: display.stationY(passage ? segment.start_station_in! : station) };
         const b = { x: display.passageX.get(passage ?? segment.to_passage_band_uid!) ?? 0, y: display.stationY(passage ? segment.end_station_in! : station) };
-        if (!visibleLine(a,b,v.view)) return null;
+        if (!visibleLine(a,b,v.viewport)) return null;
         const marking = annotationFor(data, segment, null);
         const hit = Math.max(4,12*routeDetailScale(v.scale))/v.scale;
         return <g key={segment.id} data-selectable="true" role="button" tabIndex={0} aria-label={`Select segment ${segment.label}`}
@@ -99,13 +101,13 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
           <title>{`${segment.label}\nPlanar pathway length ${formatInches(segment.planar_length_in)} · Width ${formatInches(segment.width_in)}`}</title>
         </g>;
       })}
-      <ConceptualGraph layer="pathways" data={data} graph={graph} view={display} scale={v.scale} tiers={tiers} selection={selection} onSelect={onSelect} viewport={v.view} muteCableMarkings={muteCableMarkings} />
-      {!manual && review && onReviewAttachment && <CableReviewLayer data={data} view={display} review={review} scale={v.scale} tiers={tiers} selectedGroupUid={selectedReviewGroupUid} selectedSegmentId={selectedSegmentId} focusedPairKey={focusedReviewPairKey} selectedCabinetUids={cabinetInteraction.selected} selectionGroupUids={selectionGroupUids} summaryFilter={summaryFilter} cableTypeFilter={cableTypeFilter} onAttachment={onReviewAttachment} viewport={v.view} />}
+      <ConceptualGraph layer="pathways" data={data} graph={graph} view={display} scale={v.scale} tiers={tiers} selection={selection} onSelect={onSelect} viewport={v.viewport} muteCableMarkings={muteCableMarkings} />
+      {!manual && review && onReviewAttachment && <CableReviewLayer data={data} view={display} review={review} scale={v.scale} tiers={tiers} selectedGroupUid={selectedReviewGroupUid} selectedSegmentId={selectedSegmentId} focusedPairKey={focusedReviewPairKey} selectedCabinetUids={cabinetInteraction.selected} selectionGroupUids={selectionGroupUids} summaryFilter={summaryFilter} cableTypeFilter={cableTypeFilter} onAttachment={onReviewAttachment} viewport={v.viewport} />}
       {/* Junction targets sit above padded attachments, while cabinets retain their interiors. */}
-      <ConceptualGraph layer="targets" data={data} graph={graph} view={display} scale={v.scale} tiers={tiers} selection={selection} onSelect={onSelect} viewport={v.view} />
+      <ConceptualGraph layer="targets" data={data} graph={graph} view={display} scale={v.scale} tiers={tiers} selection={selection} onSelect={onSelect} viewport={v.viewport} />
       {/* Cabinet graphics own their interiors; padded pathway targets stay underneath. */}
-      <g className="conceptual-cabinet-foreground" pointerEvents={manual ? "none" : undefined} onKeyDownCapture={event => {if (manual) {event.preventDefault(); event.stopPropagation();}}}>{renderCabinets(display.cabinets.filter(c=>visibleLine(c,{x:c.x+c.width,y:c.y+c.height},v.view)))}</g>
-      {manual && <ManualRouteLayer data={data} view={display} segments={manual.segments} preview={manual.preview} scale={v.scale} onAppend={manual.append} onSegments={manual.chooseSegments} disabled={manual.disabled} tiers={tiers} viewport={v.view} />}
+      <g className="conceptual-cabinet-foreground" pointerEvents={manual ? "none" : undefined} onKeyDownCapture={event => {if (manual) {event.preventDefault(); event.stopPropagation();}}}>{renderCabinets(display.cabinets.filter(c=>visibleLine(c,{x:c.x+c.width,y:c.y+c.height},v.viewport)))}</g>
+      {manual && <ManualRouteLayer data={data} view={display} segments={manual.segments} preview={manual.preview} scale={v.scale} onAppend={manual.append} onSegments={manual.chooseSegments} disabled={manual.disabled} tiers={tiers} viewport={v.viewport} required={manual.required} batchPaths={manual.batchPaths} />}
     </svg>
   </section>;
 }

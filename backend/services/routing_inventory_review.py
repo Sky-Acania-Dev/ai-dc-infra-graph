@@ -11,13 +11,29 @@ from sqlalchemy.orm import aliased
 
 from backend.persistence.postgresql import models as db
 from backend.persistence.postgresql.routing_models import RoutingManualCableRoute
-from backend.services.routing_cables import inventory_cable_class
+from backend.services.routing_cables import FDP_MEGA_TRUNK_TYPE, inventory_cable_class
 from backend.services.routing_configuration import get_layout, record, resolved_layout, RoutingConfigurationError
 from backend.services.routing_manual_paths import planning_segments, resolve_legs, topology_revision
 from backend.services.routing_planning import ReviewPlanner
+from backend.services.routing_lbb01_spine_core import SCHEMATIC_EDITOR, drawn_route, plan_drawn_route
 
 T0_NODE_CENTRAL_EXTRA_PERCENT = 10
 ROCE_NODE_CATEGORY_PREFIXES = ('HD-GB3', 'VR-NVL72')
+
+
+def inventory_route_class(kind, a, b, phases, *, mpo_trunk=False):
+    cable_class = inventory_cable_class(kind)
+    if cable_class == 'MPO' and mpo_trunk:
+        return 'MPO_TRUNK_T2_T1_RO'
+    if cable_class == 'LC' and phases == {'RoCE'}:
+        roles = (a['category'].upper(), b['category'].upper())
+        levels = {role.split('-RO-', 1)[0] for role in roles if '-RO-' in role}
+        # The installed FDP design splits each Spine-to-Core circuit into two switch-to-FDP legs.
+        if levels == {'T1', 'T2'} or ('FDP' in roles and levels in ({'T1'}, {'T2'})):
+            return 'LC_TRUNK_T2_T1_RO'
+    if cable_class in ('LC', 'CAT6') and a['data_hall_id'] != b['data_hall_id']:
+        return 'CROSS_SECTION_' + cable_class
+    return cable_class
 
 
 def inventory_counts(session, layout):
@@ -86,6 +102,8 @@ class InventoryPolicy:
         roce = next(iter(phases)) == 'RoCE'
         same = pa['row_uid'] == pb['row_uid']
         categories = [self.cabinets[uid]['category'].upper() for uid in (a, b)]
+        if kind == FDP_MEGA_TRUNK_TYPE and categories == ['FDP', 'FDP']:
+            return 'FDP_MEGA_TRUNK', 1, None
         if same and roce:
             return 'SAME_ROW_ROCE', 1, None
         if same and (inventory_cable_class(kind) in ('LC', 'CAT6') or kind.upper().startswith('Y')
@@ -94,6 +112,10 @@ class InventoryPolicy:
         if not same and not roce and any('-FE-' in c for c in categories):
             return 'FE_OUTER_TOP', 3, None
         levels = {c.split('-RO-', 1)[0] for c in categories if '-RO-' in c}
+        hall = self.cabinets[a]['data_hall_id']
+        if (roce and 'FDP' in categories and levels in ({'T1'}, {'T2'}) and inventory_cable_class(kind) == 'LC'
+                and hall in ('DH1-1', 'DH1-2') and hall == self.cabinets[b]['data_hall_id']):
+            return 'ROCE_FDP_LC', 1, None
         if not same and roce and inventory_cable_class(kind) == 'MPO' and any(c.startswith('T0-RO-') for c in categories) and any(c.startswith(ROCE_NODE_CATEGORY_PREFIXES) for c in categories):
             return 'ROCE_T0_NODE', 1, None
         if not same and roce and levels == {'T0', 'T1'}:
@@ -130,9 +152,14 @@ class InventoryPolicy:
             route = self.outer_fe_route(a,b)
         elif policy == 'ROCE_T0_NODE':
             route = self.bottom_node_route(a,b)
+        elif policy == 'FDP_MEGA_TRUNK':
+            pods = {(self.cabinets[uid].get('rack_tag') or '')[:-1] for uid in (a, b)}
+            passages = ('SOUTH',) if pods == {'FDP-D', 'FDP-H'} else ('NORTH', 'SOUTH')
+            route = planner.shortest(planner.endpoint(a, 1), planner.endpoint(b, 1), allow_edge=lambda edge:
+                edge['tier'] == 1 and (edge['edge_type'] != 'PASSAGE' or edge['passage_code'] in passages))
         else:
             def allowed(edge):
-                if policy == 'ROCE_T0_T1':
+                if policy in ('ROCE_T0_T1', 'ROCE_FDP_LC'):
                     return edge['edge_type'] != 'VERTICAL' and edge['tier'] == 1
                 # T1-T2 traffic may use mid/top and explicit upper-tier openings, never bottom.
                 return edge['lower_tier'] == 2 if edge['edge_type'] == 'VERTICAL' else edge['tier'] in (2, 3)
@@ -191,31 +218,38 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None):
     for (a, b, kind), item in sorted(grouped.items()):
         uid = 'review-group:' + str(uuid5(NAMESPACE_URL, f"{data['layout']['uid']}:{a}:{b}:{kind}"))
         rule, tier, reason = policy.classify(a, b, kind, item['phases'])
+        design = drawn_route(data['layout'], cabinets[a], cabinets[b], kind, item['phases'])
         manual = manuals.get((a, b, kind))
+        schematic_saved = bool(design and manual and manual['updated_by'] == SCHEMATIC_EDITOR)
         if manual:
             try:
                 route = resolve_legs(planner, a, b, manual['legs'], manual['start_tier'], manual['end_tier'])
+                if schematic_saved:
+                    route['method'] = 'SCHEMATIC'
                 reason = None
             except RoutingConfigurationError as exc:
                 route, reason = None, str(exc)
+        elif design:
+            route, reason = plan_drawn_route(planner, policy.bands, a, b, int(cabinets[a]['cabinet_id']), design)
         else:
             route = policy.route(a, b, rule, tier) if not reason else None
             if not reason and route is None:
                 reason = 'No complete enabled route satisfies this test policy and its physical openings.'
-        cable_class = inventory_cable_class(kind)
-        if cable_class == 'MPO' and rule == 'ROCE_T1_T2':
-            cable_class = 'MPO_TRUNK_T2_T1_RO'
-        elif cable_class in ('LC', 'CAT6') and cabinets[a]['data_hall_id'] != cabinets[b]['data_hall_id']:
-            cable_class = 'CROSS_SECTION_' + cable_class
+        cable_class = inventory_route_class(kind, cabinets[a], cabinets[b], item['phases'],
+                                            mpo_trunk=rule == 'ROCE_T1_T2' or design is not None)
         group = dict(uid=uid, source_cabinet_uid=a, destination_cabinet_uid=b, source_cabinet_id=cabinets[a]['cabinet_id'], destination_cabinet_id=cabinets[b]['cabinet_id'],
             cable_type=kind, cable_class=cable_class, cable_uids=[], count=item['count'], policy=rule,
             occupation_hint='INNER' if rule == 'FE_OUTER_TOP' and not manual else None,
             tier=route['points'][0]['tier'] if route and len({p['tier'] for p in route['points']}) == 1 else None,
-            start_tier=manual['start_tier'] if manual else tier, end_tier=manual['end_tier'] if manual else tier,
+            start_tier=manual['start_tier'] if manual else route['points'][0]['tier'] if design and route else None if design else tier,
+            end_tier=manual['end_tier'] if manual else route['points'][-1]['tier'] if design and route else None if design else tier,
             route=route, reason=reason, route_source='MANUAL' if manual else 'DEFAULT',
             manual_status=('VALID' if route else 'INVALID') if manual else None,
             manual_version=manual['version'] if manual else None, manual_revision=manual['revision'] if manual else 0,
             manual_notes=manual['notes'] if manual else '', manual_updated_by=manual['updated_by'] if manual else None)
+        if design:
+            group['spine_core_design'] = design.metadata()
+            group['spine_core_route_saved'] = schematic_saved
         groups.append(group)
         if route:
             for eid in route['load_ids']:
@@ -247,7 +281,7 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None):
         manual_group_count=sum(g['route_source'] == 'MANUAL' for g in groups), unrouted_reasons=dict(reasons),
         policy_counts=dict(Counter({rule: sum(g['count'] for g in groups if g['policy'] == rule) for rule in sorted({g['policy'] for g in groups})})),
         build_ms=round((perf_counter()-started)*1000),
-        notes='Test defaults only; manual routes take precedence. Cross-row T0–node RoCE MPO stays on Tier 1; CENTRAL longitudinal travel is preferred when no more than 10% longer than the shortest enabled bottom-tier route. FE uses outer passages and INNER packing intent, with no measured bundle footprint. T1–T2 RoCE is stably distributed over mid/top. Gap routes use two test layers. Cable members load on demand. Elevations are AFF; planar pathway length excludes vertical travel, cabinet drops and slack.' )
+        notes='Manual routes take precedence. DH1-1 and DH1-2 LC trunks to FDPs use suggested shortest Tier 1 paths. FDP mega trunks use Tier 1, with D–H on SOUTH and other longitudinal runs on the shortest available NORTH or SOUTH path. Matched LBB01 S-C groups use the drawn side and tray where the enabled graph can connect them; unresolved drawing legs are listed separately. Other T1–T2 groups retain test defaults. Cross-row T0–node RoCE MPO prefers CENTRAL within 10% of the shortest bottom-tier route. FE uses outer passages with inner packing intent. Planar pathway length excludes vertical travel, cabinet drops and slack.')
 
 
 def inventory_review_context(session, layout_uid):

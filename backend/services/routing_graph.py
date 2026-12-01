@@ -113,6 +113,7 @@ def derive_graph(data: dict, *, junction_statistics=True) -> RoutingGraph:
                                   pathway_type=passage_tiers[(band_uid, tier)]['pathway_type'])
     from backend.services.routing_annotations import apply_annotations
     apply_annotations(data, geometry, nodes, edges)
+    connect_rack_trays(data.get('rack_trays', []), nodes, edges)
     from backend.services.routing_connections import connection_points
     for connection in data.get('bundle_connections', []):
         if connection['enabled']:
@@ -134,3 +135,64 @@ def derive_graph(data: dict, *, junction_statistics=True) -> RoutingGraph:
                 for field in ('cable_intersection_point_count', 'bundle_pair_crossing_count', 'intersection_count_status'):
                     setattr(node, field, stats[field])
     return result
+
+
+def connect_rack_trays(trays, nodes, edges):
+    row_edges = {(edge.cross_route_uid, edge.tier): edge for edge in edges.values()
+                 if edge.edge_type == 'CROSS_ROUTE' and edge.cross_route_kind == 'CABINET_COLD_AISLE' and edge.usable}
+    junctions = {}
+
+    def landing_edge(end, tier):
+        edge = row_edges.get((end['cross_route_uid'], tier))
+        if edge and nodes[edge.source_node_id].y_in < end['y_in'] < nodes[edge.target_node_id].y_in:
+            return edge
+        return None
+
+    def connect_end(end):
+        landings = {}
+        for tier in (1, 2, 3):
+            edge = landing_edge(end, tier)
+            if edge is None:
+                continue
+            node_id = f"rack-tray-junction:{end['cabinet_uid']}:tier:{tier}"
+            landings[tier] = node_id
+            if node_id in nodes:
+                continue
+            nodes[node_id] = GraphNode(id=node_id, node_type='RACK_TRAY_JUNCTION', roles=['JUNCTION'], tier=tier,
+                x_in=end['x_in'], y_in=end['y_in'], station_in=end['x_in'], passage_code=None, passage_band_uid=None,
+                cross_route_uid=edge.cross_route_uid, cross_route_kind=edge.cross_route_kind,
+                cabinet_row_uid=edge.cabinet_row_uid, cabinet_uid=end['cabinet_uid'], label=f"Rack {end['cabinet_id']}")
+            junctions.setdefault(edge.id, []).append(node_id)
+        for lower, upper in ((1, 2), (2, 3)):
+            if lower not in landings or upper not in landings:
+                continue
+            uid = f"rack-tray-jumper:{end['cabinet_uid']}:{lower}:{upper}"
+            eid = f'vertical:{uid}'
+            if eid in edges:
+                continue
+            source, target = landings[lower], landings[upper]
+            for node_id in (source, target):
+                nodes[node_id].vertical_transition_uids.append(uid)
+                nodes[node_id].roles.append('TIER_OPENING')
+            edges[eid] = GraphEdge(id=eid, edge_type='VERTICAL', source_node_id=source, target_node_id=target,
+                vertical_transition_uid=uid, lower_tier=lower, upper_tier=upper, label=f"Rack {end['cabinet_id']} jumper")
+        return landings[1]
+
+    for tray in trays:
+        ends = (tray['source'], tray['target'])
+        if any(landing_edge(end, 1) is None for end in ends):
+            continue
+        source, target = map(connect_end, ends)
+        uid = tray['uid']
+        edges[uid] = GraphEdge(id=uid, edge_type='RACK_TRAY', source_node_id=source, target_node_id=target, tier=1, rack_tray_uid=uid,
+            planar_length_in=tray['planar_length_in'], width_in=tray['width_in'], elevation_in=tray['elevation_in'],
+            pathway_type='BASKET_TRAY', label=tray['label'])
+    for eid, intermediate in junctions.items():
+        edge = edges.pop(eid)
+        start, end = edge.source_node_id, edge.target_node_id
+        passage_ends = (nodes[start].passage_band_uid, nodes[end].passage_band_uid)
+        ordered = [start, *sorted(intermediate, key=lambda nid: nodes[nid].y_in), end]
+        for a, b in zip(ordered, ordered[1:]):
+            suffix = f'{eid}:rack-tray:{a}:{b}'
+            edges[suffix] = edge.model_copy(update=dict(id=suffix, source_node_id=a, target_node_id=b,
+                cross_route_passage_band_uids=passage_ends, planar_length_in=nodes[b].y_in - nodes[a].y_in))

@@ -1,11 +1,12 @@
 import type { CableDetailResponse, CabinetCableDetail, EntityGroupRecord } from "../types";
+import { isTrackerWorkGroup } from "../groups/cableGroupFilters";
 
 type EntityGroupSummaryPanelProps = {
   groups: EntityGroupRecord[];
   selectedGroups: EntityGroupRecord[];
   cableDetails: CableDetailResponse[];
   isLoading: boolean;
-  onViewCables: () => void;
+  onViewCables: (groupUid?: string) => void;
 };
 
 type CableSummary = {
@@ -22,7 +23,9 @@ export function EntityGroupSummaryPanel({
   isLoading,
   onViewCables,
 }: EntityGroupSummaryPanelProps) {
-  const summary = summarizeGroupCables(cableDetails, selectedGroups);
+  const trackerGroups = selectedGroups.filter(isTrackerWorkGroup);
+  const manualGroups = selectedGroups.filter((group) => !isTrackerWorkGroup(group));
+  const summary = summarizeGroupCables(cableDetails, manualGroups);
   const selectedGroupCount = selectedGroups.length;
   const totalGroupCount = groups.length;
   const selectedLabel = `${selectedGroupCount}/${totalGroupCount} groups selected`;
@@ -33,9 +36,13 @@ export function EntityGroupSummaryPanel({
       <h2>{selectedLabel}</h2>
       {selectedGroupCount > 0 ? (
         <div className="connection-list">
-          <article className="connection-item intra-connection">
+          {trackerGroups.map((group) => <article className="connection-item" key={group.uid}>
+            <div className="connection-heading"><strong>{group.name}</strong><span>{group.member_count.toLocaleString()}</span></div>
+            <button className="detail-button" disabled={!group.member_count} onClick={() => onViewCables(group.uid)} type="button">View Cables</button>
+          </article>)}
+          {manualGroups.length > 0 && <article className="connection-item intra-connection">
             <div className="connection-heading">
-              <strong>{selectedGroupCount === 1 ? selectedGroups[0].name : "Selected groups"}</strong>
+              <strong>{manualGroups.length === 1 ? manualGroups[0].name : "Selected groups"}</strong>
               <span>{summary.total}/{summary.selectedMemberTotal}</span>
             </div>
             <div className="connection-meta">
@@ -55,10 +62,10 @@ export function EntityGroupSummaryPanel({
                 </li>
               ) : null}
             </ul>
-            <button className="detail-button" disabled={summary.total === 0 || isLoading} onClick={onViewCables} type="button">
+            <button className="detail-button" disabled={summary.total === 0 || isLoading} onClick={() => onViewCables()} type="button">
               View Cables
             </button>
-          </article>
+          </article>}
           <article className="connection-item">
             <div className="connection-heading">
               <strong>Cabinet map selection</strong>
@@ -74,7 +81,7 @@ export function EntityGroupSummaryPanel({
               ))}
             </ul>
           </article>
-          <article className="connection-item">
+          {manualGroups.length > 0 && <article className="connection-item">
             <div className="connection-heading">
               <strong>Status</strong>
               <span>{summary.total}</span>
@@ -94,7 +101,7 @@ export function EntityGroupSummaryPanel({
                 </li>
               ) : null}
             </ul>
-          </article>
+          </article>}
         </div>
       ) : (
         <p className="empty-state">Select a group to view scoped cables.</p>

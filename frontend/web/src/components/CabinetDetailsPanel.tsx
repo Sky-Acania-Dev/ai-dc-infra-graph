@@ -7,6 +7,7 @@ import { bulkUpdateLifecycleStatus, updateCabinetStatus, updateDeviceStatus } fr
 import { categoryColor } from "../colors";
 import { useDragPan } from "../hooks/useDragPan";
 import type { SelectionGesture } from "../App";
+import { ProgressDashboardButton } from "../progress/ProgressDashboardButton";
 
 type ChangeOrderCableStatus = "red" | "yellow" | "cyan" | "replaced";
 type DeviceCableRoute = {
@@ -27,6 +28,7 @@ type CabinetDetailsPanelProps = {
   connectedDeviceUids: Set<string>;
   onSelectDevice: (device: Device, gesture: SelectionGesture) => void;
   onViewPortLayout: (device: Device) => void;
+  onViewProgress?: () => void;
   onViewDeviceCables: (routes: DeviceCableRoute[]) => void;
   activePortLayoutDeviceUid: string | null;
   onShowCabinetMap: () => void;
@@ -67,6 +69,7 @@ export function CabinetDetailsPanel({
   connectedDeviceUids,
   onSelectDevice,
   onViewPortLayout,
+  onViewProgress,
   onViewDeviceCables,
   activePortLayoutDeviceUid,
   onShowCabinetMap,
@@ -127,7 +130,10 @@ export function CabinetDetailsPanel({
     const avgDress = average(selectedCabinets.map((cabinet) => cabinet.cable_dress_percent));
     return (
       <aside className="side-pane">
-        <span className="eyebrow">Multi-selection</span>
+        <div className="pane-progress-heading">
+          <span className="eyebrow">Multi-selection</span>
+          {onViewProgress && <ProgressDashboardButton onClick={onViewProgress} />}
+        </div>
         <h1>{formatNumber(selectedCabinets.length)} cabinets</h1>
         <dl className="facts">
           <div>
@@ -218,7 +224,10 @@ export function CabinetDetailsPanel({
 
   return (
     <aside className="side-pane" onClick={onClearDeviceSelection}>
-      <span className="eyebrow">{t("cabinet.details")}</span>
+      <div className="pane-progress-heading">
+        <span className="eyebrow">{t("cabinet.details")}</span>
+        {onViewProgress && <ProgressDashboardButton onClick={onViewProgress} />}
+      </div>
       {selectedDevices.length > 1 ? (
         <DeviceSelectionSummary
           canEdit={canEdit}
@@ -255,7 +264,7 @@ export function CabinetDetailsPanel({
         />
       ) : (
         <>
-          <h1>{detail.cabinet.cabinet_uid}</h1>
+          <h1>{detail.cabinet.rack_tag ?? detail.cabinet.cabinet_uid}</h1>
           <ChangeOperationSummary operations={detail.change_operations ?? []} title="Cabinet changes" />
           <ChangeOrderStatsSummary
             stats={changeOrderStatsByCabinet.get(detail.cabinet.cabinet_uid) ?? emptyChangeOrderStats()}
@@ -264,6 +273,19 @@ export function CabinetDetailsPanel({
             onViewChangeOrderCables={onViewChangeOrderCables}
           />
           <dl className="facts single-cabinet-facts">
+            {detail.cabinet.rack_tag && (
+              <div>
+                <dt>{t(detail.cabinet.fdp_nearest_rack_id && detail.cabinet.fdp_nearest_rack_id !== detail.cabinet.cabinet_id
+                  ? "cabinet.inventoryRackNumber" : "cabinet.rackNumber")}</dt>
+                <dd>{detail.cabinet.cabinet_id}</dd>
+              </div>
+            )}
+            {detail.cabinet.fdp_nearest_rack_id && (
+              <div>
+                <dt>{t("cabinet.nearestRack")}</dt>
+                <dd>{detail.cabinet.fdp_nearest_rack_id}{detail.cabinet.fdp_nearest_rack_basis === "inferred" ? ` · ${t("cabinet.positionEstimated")}` : ""}</dd>
+              </div>
+            )}
             <div>
               <dt>{t("cabinet.category")}</dt>
               <dd>{detail.cabinet.category}</dd>

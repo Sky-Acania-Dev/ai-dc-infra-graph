@@ -107,8 +107,9 @@ def search_topology(
         return []
     patterns = _search_patterns(search_term)
 
+    rack_tag = db.Cabinet.layout["rack_tag"].astext.label("rack_tag")
     cabinet_rows = session.execute(
-        select(db.Cabinet.uid, db.Cabinet.category, db.Cabinet.cabinet_group)
+        select(db.Cabinet.uid, db.Cabinet.category, db.Cabinet.cabinet_group, rack_tag)
         .where(
             db.Cabinet.project_uid == project_uid,
             db.Cabinet.deleted_at.is_(None),
@@ -117,6 +118,7 @@ def search_topology(
                 *[db.Cabinet.cabinet_id.ilike(pattern) for pattern in patterns],
                 *[db.Cabinet.category.ilike(pattern) for pattern in patterns],
                 *[db.Cabinet.cabinet_group.ilike(pattern) for pattern in patterns],
+                *[rack_tag.ilike(pattern) for pattern in patterns],
             ),
         )
         .order_by(db.Cabinet.uid)
@@ -162,7 +164,7 @@ def search_topology(
     ).all()
 
     return [
-        SearchResult(entity_type="cabinet", uid=row.uid, label=row.uid, description=" / ".join(part for part in (row.category, row.cabinet_group) if part))
+        SearchResult(entity_type="cabinet", uid=row.uid, label=row.rack_tag or row.uid, description=" / ".join(part for part in (row.uid if row.rack_tag else "", row.category, row.cabinet_group) if part))
         for row in cabinet_rows
     ] + [
         SearchResult(entity_type="device", uid=row.uid, label=row.uid, description=row.device_model_name or row.note or "")

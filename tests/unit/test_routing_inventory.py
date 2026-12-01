@@ -7,7 +7,8 @@ from backend.services import routing_configuration as config
 from backend.services.routing_graph import derive_graph
 from backend.services.routing_planning import ReviewPlanner
 from backend.services.routing_test_profile import configure_hall_test
-from backend.services.routing_inventory_review import build_inventory_review, InventoryPolicy
+from backend.services.routing_inventory_review import build_inventory_review, inventory_route_class, InventoryPolicy
+from backend.services.routing_cables import FDP_MEGA_TRUNK_TYPE
 from backend.services.routing_geometry import resolve_geometry
 from backend.services.routing_manual_paths import chain_legs, validate_chain
 
@@ -97,6 +98,78 @@ class InventoryReviewTests(unittest.TestCase):
         result = build_inventory_review(self.data, counts, [manual], self.planner)
         group = next(g for g in result['groups'] if g['destination_cabinet_uid'] == 'cab:811')
         self.assertEqual((group['route_source'], group['start_tier'], group['manual_version']), ('MANUAL', 1, 'keep'))
+
+    def test_lc_trunk_class_includes_both_fdp_legs_and_separates_ordinary_lc(self):
+        kind = 'LC UPC Duplex SMF(OS2)'
+        fdp = {'category': 'FDP', 'data_hall_id': 'DH1-3'}
+        core = {'category': 'T1-RO-v1a', 'data_hall_id': 'DH1-1'}
+        spine = {'category': 'T2-RO-v1b', 'data_hall_id': 'DH1-3'}
+        for a, b in ((fdp, core), (spine, fdp), (core, spine)):
+            self.assertEqual(inventory_route_class(kind, a, b, {'RoCE'}), 'LC_TRUNK_T2_T1_RO')
+        self.assertEqual(inventory_route_class(kind, fdp, core, {'Management & Ethernet'}), 'CROSS_SECTION_LC')
+        self.assertEqual(inventory_route_class(kind, fdp, spine, {'Management & Ethernet'}), 'LC')
+        self.assertEqual(inventory_route_class('MPO12-SMF', core, spine, {'RoCE'}, mpo_trunk=True), 'MPO_TRUNK_T2_T1_RO')
+
+    def test_dh1_1_and_dh1_2_fdp_lc_use_shortest_bottom_path_until_manually_assigned(self):
+        a, b = 'cab:002', 'cab:811'
+        kind = 'LC UPC Duplex SMF(OS2)'
+        phases = {'RoCE'}
+        cabinets = {c['cabinet_uid']: c for c in self.data['cabinets']}
+        source, destination = cabinets[a], cabinets[b]
+        source['category'], destination['category'] = 'T1-RO-v1a', 'FDP'
+        policy = InventoryPolicy(self.data, self.planner)
+        for hall in ('DH1-1', 'DH1-2'):
+            source['data_hall_id'] = destination['data_hall_id'] = hall
+            self.assertEqual(policy.classify(a, b, kind, phases), ('ROCE_FDP_LC', 1, None))
+        self.assertEqual(policy.classify(a, b, kind, {'Management & Ethernet'})[0], 'UNSUPPORTED')
+        self.assertEqual(policy.classify(a, b, 'MPO12-SMF', phases)[0], 'UNSUPPORTED')
+        destination['data_hall_id'] = 'DH1-1'
+        self.assertEqual(policy.classify(a, b, kind, phases)[0], 'UNSUPPORTED')
+        source['data_hall_id'] = destination['data_hall_id'] = 'DH1-3'
+        self.assertEqual(policy.classify(a, b, kind, phases)[0], 'UNSUPPORTED')
+        source['data_hall_id'] = destination['data_hall_id'] = 'DH1-1'
+
+        counts = [dict(a=a, b=b, cable_type=kind, phase='RoCE', count=128)]
+        suggested = build_inventory_review(self.data, counts, planner=self.planner)['groups'][0]
+        shortest = self.planner.shortest(self.planner.endpoint(a, 1), self.planner.endpoint(b, 1),
+            allow_edge=lambda edge: edge['tier'] == 1)
+        self.assertEqual((suggested['cable_class'], suggested['route_source']), ('LC_TRUNK_T2_T1_RO', 'DEFAULT'))
+        self.assertEqual(suggested['route']['method'], 'ASTAR')
+        self.assertEqual(suggested['route']['planar_length_in'], shortest['planar_length_in'])
+        self.assertEqual(suggested['route']['vertical_transition_count'], 0)
+
+        upper = self.planner.route(a, b, 2, 2)
+        points = [(p['x_in'], p['y_in'], p['tier']) for p in upper['points']]
+        manual = dict(source_cabinet_uid=a, destination_cabinet_uid=b, cable_type=kind,
+            legs=chain_legs(self.planner, points, upper['load_ids']), start_tier=2, end_tier=2,
+            version='manual-lc', revision=1, notes='', updated_by='tester')
+        assigned = build_inventory_review(self.data, counts, [manual], self.planner)['groups'][0]
+        self.assertEqual((assigned['route_source'], assigned['manual_status'], assigned['manual_version']),
+            ('MANUAL', 'VALID', 'manual-lc'))
+        self.assertEqual((assigned['start_tier'], assigned['end_tier']), (2, 2))
+
+    def test_fdp_mega_trunk_uses_shortest_bottom_tier_path_on_outer_passages(self):
+        a, b = 'cab:002', 'cab:811'
+        for cabinet in self.data['cabinets']:
+            if cabinet['cabinet_uid'] in (a, b):
+                cabinet['category'] = 'FDP'
+        counts = [dict(a=a,b=b,cable_type=FDP_MEGA_TRUNK_TYPE,phase='RoCE',count=2)]
+        result = build_inventory_review(self.data, counts, planner=self.planner)
+        group, = result['groups']
+        self.assertEqual((group['cable_class'], group['route_source'], group['count']), ('FDP_MEGA_TRUNK', 'DEFAULT', 2))
+        edges = [result['planning_segments'][i] for i in group['route']['edge_indices']]
+        passage_codes = {e['source']['passage_code'] for e in edges if e['edge_type'] == 'PASSAGE'}
+        self.assertTrue(passage_codes and passage_codes <= {'NORTH', 'SOUTH'})
+        self.assertTrue(all(e['tier'] == 1 for e in edges))
+
+        for cabinet in self.data['cabinets']:
+            if cabinet['cabinet_uid'] in (a, b):
+                cabinet['rack_tag'] = 'FDP-H2' if cabinet['cabinet_uid'] == a else 'FDP-D2'
+        result = build_inventory_review(self.data, counts, planner=self.planner)
+        group, = result['groups']
+        edges = [result['planning_segments'][i] for i in group['route']['edge_indices']]
+        self.assertEqual({e['source']['passage_code'] for e in edges if e['edge_type'] == 'PASSAGE'}, {'SOUTH'})
+        self.assertTrue(all(e['tier'] == 1 for e in edges))
 
     def test_roce_t0_t1_exits_t0_row_at_nearest_passage(self):
         lookup = {c['cabinet_uid']: c for c in self.data['cabinets']}

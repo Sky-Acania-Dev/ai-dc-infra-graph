@@ -158,7 +158,7 @@ class PreviewInput(Record):
     end_node_id: str
 
 
-CableClass = Literal['LC', 'CAT6', 'MPO', 'MPO_TRUNK_T2_T1_RO', 'CROSS_SECTION_CAT6', 'CROSS_SECTION_LC']
+CableClass = Literal['LC', 'CAT6', 'MPO', 'MPO_TRUNK_T2_T1_RO', 'LC_TRUNK_T2_T1_RO', 'FDP_MEGA_TRUNK', 'CROSS_SECTION_CAT6', 'CROSS_SECTION_LC']
 
 
 class SegmentAnnotationInput(Record):
@@ -307,14 +307,15 @@ class InitializeInput(Record):
 
 class GraphNode(Record):
     id: str
-    node_type: Literal['JUNCTION', 'PASSAGE_STATION']
+    node_type: Literal['JUNCTION', 'PASSAGE_STATION', 'RACK_TRAY_JUNCTION']
     roles: list[Literal['JUNCTION', 'TIER_OPENING', 'ENDPOINT', 'STATION']] = Field(default_factory=list)
     x_in: int
     y_in: int
     station_in: int
     tier: int
-    passage_code: str
-    passage_band_uid: str
+    passage_code: str | None
+    passage_band_uid: str | None
+    cabinet_uid: str | None = None
     cross_route_uid: str | None = None
     cross_route_kind: str | None = None
     cabinet_row_uid: str | None = None
@@ -331,7 +332,7 @@ class GraphNode(Record):
 
 class GraphEdge(Record):
     id: str
-    edge_type: Literal['CROSS_ROUTE', 'PASSAGE', 'VERTICAL']
+    edge_type: Literal['CROSS_ROUTE', 'PASSAGE', 'VERTICAL', 'RACK_TRAY']
     source_node_id: str
     target_node_id: str
     planar_length_in: int = 0
@@ -347,6 +348,8 @@ class GraphEdge(Record):
     cross_route_uid: str | None = None
     cross_route_kind: str | None = None
     cabinet_row_uid: str | None = None
+    rack_tray_uid: str | None = None
+    cross_route_passage_band_uids: tuple[str, str] | None = None
     vertical_transition_uid: str | None = None
     usable: bool = True
     cable_classes: list[CableClass] = Field(default_factory=list)

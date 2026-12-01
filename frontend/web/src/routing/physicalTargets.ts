@@ -3,7 +3,7 @@ import type { GraphNode, PlanningSegment, Tier } from "./types";
 /** Display identity ignores logical tiers; domain graph identities remain untouched. */
 export function physicalJunctions(nodes: GraphNode[], tiers: ReadonlySet<Tier>) {
   const groups = new Map<string, GraphNode[]>();
-  for (const node of nodes) if (tiers.has(node.tier)) {
+  for (const node of nodes) if (tiers.has(node.tier) && (node.node_type !== "RACK_TRAY_JUNCTION" || node.vertical_transition_uids?.length)) {
     const key = `${node.x_in}:${node.y_in}`;
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key)!.push(node);

@@ -45,6 +45,18 @@ class CableReviewTests(unittest.TestCase):
         self.assertEqual(result, build_cable_review(self.data, list(reversed(cables))))
         self.assertEqual(self.data, before)
 
+    def test_fdp_takeoff_uses_nearest_rack_position_and_keeps_original_uid(self):
+        from backend.services.routing_planning import cabinet_review_attachments
+        cabinet = next(c for c in self.data['cabinets'] if c['cabinet_uid'] == 'cab:002')
+        anchor = next(c for c in self.data['cabinets'] if c['cabinet_uid'] == 'cab:004')
+        anchor['category'] = 'N/A'
+        original = cabinet_review_attachments(self.data, ['cab:002', 'cab:004'])
+        cabinet.update(rack_tag='FDP-C2', fdp_nearest_rack_id='004')
+        corrected = cabinet_review_attachments(self.data, ['cab:002', 'cab:004'])
+        self.assertEqual(set(corrected), {'cab:002'})
+        self.assertEqual(corrected['cab:002']['point'], original['cab:004']['point'])
+        self.assertEqual(corrected['cab:002']['cabinet_uid'], 'cab:002')
+
     def test_astar_is_shortest_and_longitudinal_travel_uses_passages_only(self):
         planner = ReviewPlanner(self.data, [c['cabinet_uid'] for c in self.data['cabinets']])
         reference = nx.Graph()

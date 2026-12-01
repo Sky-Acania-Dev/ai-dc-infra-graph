@@ -17,6 +17,8 @@ from backend.persistence.postgresql.filter_presets import FILTER_FIELD_DEFINITIO
 from backend.persistence.postgresql.mutations import MutationUser, PersistedOperation, bulk_update_status
 from backend.persistence.postgresql.session import session_factory
 from backend.services.change_orders import apply_change_order_task_completion
+from backend.services import workforce
+from backend.persistence.postgresql import workforce_models as wf
 
 
 router = APIRouter(tags=["tasks"])
@@ -35,7 +37,7 @@ TASK_TYPES = {
 TASK_STATUSES = {"draft", "assigned", "in_progress", "submitted", "approved", "denied", "cancelled", "abandoned", "superseded"}
 TASK_PRIORITIES = {"low", "normal", "high", "urgent"}
 TASK_ENTITY_TYPES = {"cable", "cabinet", "device", "port", "bundle"}
-CREW_ROLES = {"lead", "member", "foreman"}
+CREW_ROLES = {"lead", "assistant_lead", "member", "foreman"}
 
 TASK_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"assigned", "cancelled", "abandoned", "superseded"},
@@ -52,6 +54,7 @@ TASK_TRANSITIONS: dict[str, set[str]] = {
 
 class PersonnelRecord(BaseModel):
     uid: str
+    employee_uuid: str | None = None
     project_uid: str
     employee_uid: str
     user_uid: str | None = None
@@ -114,6 +117,7 @@ class CreateCrewRequest(BaseModel):
     crew_type: str = ""
     active: bool = True
     metadata_json: dict[str, Any] = Field(default_factory=dict)
+    leader_personnel_uid: str | None = None
 
 
 class UpdateCrewRequest(BaseModel):
@@ -127,6 +131,7 @@ class UpsertCrewMemberRequest(BaseModel):
     personnel_uid: str
     role_in_crew: str = "member"
     active: bool = True
+    effective_at: datetime | None = None
 
 
 class TaskEntityRecord(BaseModel):
@@ -150,6 +155,14 @@ class TaskRecord(BaseModel):
     title: str
     description: str = ""
     task_type: str
+    is_flexible: bool = False
+    claim_mode: str = 'individual'
+    claimed_by_personnel_uid: str | None = None
+    shift_uid: str | None = None
+    published_at: datetime | None = None
+    claimed_at: datetime | None = None
+    work_area_uid: str | None = None
+    required_skills: list[str] = Field(default_factory=list)
     status: str
     priority: str = "normal"
     created_by_user_uid: str | None = None
@@ -180,6 +193,11 @@ class CreateTaskRequest(BaseModel):
     title: str
     description: str = ""
     task_type: str
+    is_flexible: bool = False
+    claim_mode: str = 'individual'
+    shift_uid: str | None = None
+    work_area_uid: str | None = None
+    required_skills: list[str] = Field(default_factory=list)
     priority: str = "normal"
     assigned_crew_uid: str | None = None
     assigned_personnel_uid: str | None = None
@@ -317,13 +335,12 @@ def search_personnel(
                     func.lower(db.Personnel.uid).like(pattern),
                     func.lower(db.Personnel.employee_uid).like(pattern),
                     func.lower(db.Personnel.display_name).like(pattern),
-                    func.lower(db.Personnel.email).like(pattern),
                     func.lower(db.Personnel.trade).like(pattern),
                     func.lower(db.Personnel.company).like(pattern),
                 )
             )
         rows = session.execute(statement.order_by(db.Personnel.display_name, db.Personnel.uid).limit(limit)).scalars()
-        return [_personnel_record(row) for row in rows]
+        return [_personnel_record(row, user) for row in rows]
 
 
 @router.post("/personnel", response_model=PersonnelRecord)
@@ -331,7 +348,7 @@ def create_personnel(request: CreatePersonnelRequest, user: AuthUser = Depends(c
     _require_postgresql()
     require_manager(user)
     row = db.Personnel(
-        uid=request.uid or _new_uid("personnel"),
+        uid=request.uid or str(uuid4()),
         project_uid=request.project_uid,
         employee_uid=request.employee_uid,
         user_uid=request.user_uid,
@@ -341,15 +358,23 @@ def create_personnel(request: CreatePersonnelRequest, user: AuthUser = Depends(c
         trade=request.trade,
         company=request.company,
         active=request.active,
+        employment_status='active' if request.active else 'inactive',
         metadata_json=request.metadata_json,
     )
     with _session() as session:
         try:
             with session.begin():
+                _ensure_user(session, user)
+                if request.user_uid:
+                    from backend.api.workforce import _validate_user_link
+                    _validate_user_link(session, request.project_uid, request.user_uid)
                 session.add(row)
+                session.flush()
+                workforce.employment_snapshot(session, row, user)
+                workforce.audit(session, user, row.project_uid, row.uid, 'employee_created')
         except IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Personnel record conflicts with an existing employee or linked user.") from exc
-        return _personnel_record(row)
+        return _personnel_record(row, user)
 
 
 @router.patch("/personnel/{personnel_uid}", response_model=PersonnelRecord)
@@ -367,6 +392,8 @@ def update_personnel(
                 if request.employee_uid is not None:
                     personnel.employee_uid = request.employee_uid
                 if request.user_uid is not None:
+                    from backend.api.workforce import _validate_user_link
+                    _validate_user_link(session, personnel.project_uid, request.user_uid, personnel.uid)
                     personnel.user_uid = request.user_uid
                 if request.display_name is not None:
                     personnel.display_name = request.display_name
@@ -380,12 +407,16 @@ def update_personnel(
                     personnel.company = request.company
                 if request.active is not None:
                     personnel.active = request.active
+                    personnel.employment_status = 'active' if request.active else 'inactive'
                 if request.metadata_json is not None:
                     personnel.metadata_json = request.metadata_json
                 personnel.updated_at = _now()
+                workforce.end_inactive_memberships(session, personnel, user)
+                workforce.employment_snapshot(session, personnel, user)
+                workforce.audit(session, user, personnel.project_uid, personnel.uid, 'employee_updated', fields=sorted(request.model_fields_set))
         except IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Personnel update conflicts with an existing record.") from exc
-        return _personnel_record(personnel)
+        return _personnel_record(personnel, user)
 
 
 @router.get("/personnel/{personnel_uid}/status", response_model=PersonnelCurrentStatusRecord)
@@ -416,7 +447,11 @@ def deactivate_personnel(personnel_uid: str, user: AuthUser = Depends(current_us
         with session.begin():
             personnel = _get_active(session, db.Personnel, personnel_uid, "Personnel")
             personnel.active = False
+            personnel.employment_status = 'inactive'
             personnel.updated_at = _now()
+            workforce.end_inactive_memberships(session, personnel, user)
+            workforce.employment_snapshot(session, personnel, user)
+            workforce.audit(session, user, personnel.project_uid, personnel.uid, 'employee_deactivated')
         return _personnel_record(personnel)
 
 
@@ -466,6 +501,10 @@ def create_crew(request: CreateCrewRequest, user: AuthUser = Depends(current_use
         try:
             with session.begin():
                 session.add(row)
+                session.flush()
+                if request.leader_personnel_uid:
+                    workforce.set_membership(session, row.uid, request.leader_personnel_uid, 'lead', True, user)
+                workforce.audit(session, user, row.project_uid, row.uid, 'crew_created')
         except IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Crew conflicts with an existing crew in this project.") from exc
         return _crew_record(session, row, include_members=True)
@@ -488,6 +527,7 @@ def update_crew(crew_uid: str, request: UpdateCrewRequest, user: AuthUser = Depe
                 if request.metadata_json is not None:
                     crew.metadata_json = request.metadata_json
                 crew.updated_at = _now()
+                workforce.audit(session, user, crew.project_uid, crew.uid, 'crew_updated', fields=sorted(request.model_fields_set))
         except IntegrityError as exc:
             raise HTTPException(status_code=409, detail="Crew update conflicts with an existing crew in this project.") from exc
         return _crew_record(session, crew, include_members=True)
@@ -511,19 +551,7 @@ def upsert_crew_member(
             personnel = _get_active(session, db.Personnel, personnel_uid, "Personnel")
             if crew.project_uid != personnel.project_uid:
                 raise HTTPException(status_code=422, detail="Crew and personnel must belong to the same project.")
-            member = session.get(db.CrewMember, {"crew_uid": crew_uid, "personnel_uid": personnel_uid})
-            if member is None:
-                member = db.CrewMember(
-                    crew_uid=crew_uid,
-                    personnel_uid=personnel_uid,
-                    role_in_crew=request.role_in_crew,
-                    active=request.active,
-                )
-                session.add(member)
-            else:
-                member.role_in_crew = request.role_in_crew
-                member.active = request.active
-            crew.updated_at = _now()
+            workforce.set_membership(session, crew_uid, personnel_uid, request.role_in_crew, request.active, user, request.effective_at)
         return _crew_record(session, crew, include_members=True)
 
 
@@ -541,8 +569,7 @@ def deactivate_crew_member(
             member = session.get(db.CrewMember, {"crew_uid": crew_uid, "personnel_uid": personnel_uid})
             if member is None:
                 raise HTTPException(status_code=404, detail="Crew member was not found.")
-            member.active = False
-            crew.updated_at = _now()
+            workforce.set_membership(session, crew_uid, personnel_uid, member.role_in_crew, False, user)
         return _crew_record(session, crew, include_members=True)
 
 
@@ -572,15 +599,33 @@ def resolve_entity_filter(
 @router.post("/tasks", response_model=TaskRecord)
 def create_task(request: CreateTaskRequest, user: AuthUser = Depends(current_user)) -> TaskRecord:
     _require_postgresql()
-    require_editor(user)
-    _validate_choice(request.task_type, TASK_TYPES, "task type")
+    if not request.is_flexible:
+        require_editor(user)
     _validate_choice(request.priority, TASK_PRIORITIES, "task priority")
     _validate_choice(request.entity_type, TASK_ENTITY_TYPES, "task entity type")
+    _validate_choice(request.claim_mode, {'individual', 'crew', 'either'}, 'claim mode')
     task_uid = request.uid or _new_uid("task")
     status = "assigned" if request.assigned_crew_uid or request.assigned_personnel_uid else "draft"
     with _session() as session:
         with session.begin():
             _ensure_user(session, user)
+            definition = session.get(wf.TaskDefinition, request.task_type)
+            if definition is None or not definition.active:
+                raise HTTPException(422, 'An active task definition is required.')
+            if request.is_flexible:
+                workforce.require_supervisor(session, user, request.project_uid)
+                if request.assigned_crew_uid or request.assigned_personnel_uid:
+                    raise HTTPException(422, 'Create flexible work unassigned, then publish or reassign it.')
+                if not request.work_area_uid:
+                    raise HTTPException(422, 'Flexible work requires a work area.')
+            if request.work_area_uid:
+                area = _get_active(session, db.Room, request.work_area_uid, 'Work area')
+                if area.project_uid != request.project_uid:
+                    raise HTTPException(422, 'Work area must belong to the task project.')
+            if request.shift_uid:
+                shift = session.get(wf.WorkShift, request.shift_uid)
+                if shift is None or shift.project_uid != request.project_uid:
+                    raise HTTPException(422, 'Shift must belong to the task project.')
             _validate_task_assignment(session, request.project_uid, request.assigned_crew_uid, request.assigned_personnel_uid)
             entity_uids, entity_filter_payload = _task_entity_uids(session, request)
             task = db.Task(
@@ -589,6 +634,11 @@ def create_task(request: CreateTaskRequest, user: AuthUser = Depends(current_use
                 title=request.title,
                 description=request.description,
                 task_type=request.task_type,
+                is_flexible=request.is_flexible,
+                claim_mode=request.claim_mode,
+                shift_uid=request.shift_uid,
+                work_area_uid=request.work_area_uid,
+                required_skills=sorted(set(definition.required_skills + request.required_skills)),
                 status=status,
                 priority=request.priority,
                 created_by_user_uid=user.uid,
@@ -695,7 +745,9 @@ def assign_task(task_uid: str, request: AssignTaskRequest, user: AuthUser = Depe
     with _session() as session:
         with session.begin():
             _ensure_user(session, user)
-            task = _get_active(session, db.Task, task_uid, "Task")
+            task = _locked_task(session, task_uid)
+            if task.is_flexible:
+                raise HTTPException(409, 'Use the workforce dispatch endpoint for flexible work.')
             _validate_task_assignment(session, task.project_uid, request.assigned_crew_uid, request.assigned_personnel_uid)
             if task.status in {"approved", "cancelled"}:
                 raise HTTPException(status_code=409, detail=f"Cannot assign a {task.status} task.")
@@ -730,7 +782,9 @@ def update_task_status(
     with _session() as session:
         with session.begin():
             _ensure_user(session, user)
-            task = _get_active(session, db.Task, task_uid, "Task")
+            task = _locked_task(session, task_uid)
+            if task.is_flexible:
+                raise HTTPException(409, 'Use the workforce dispatch endpoint for flexible work.')
             if request.status not in TASK_TRANSITIONS[task.status]:
                 raise HTTPException(status_code=409, detail=f"Cannot move task from {task.status} to {request.status}.")
             if request.status in {"approved", "denied"}:
@@ -812,7 +866,7 @@ def apply_completed_task_content(
                 user=mutation_user,
                 operation_group_uid=operation_group_uid,
             )
-            crew_member_updates = _apply_task_crew_member_updates(session, task=task)
+            crew_member_updates = _apply_task_crew_member_updates(session, task=task, user=user)
             task.applied_by_user_uid = user.uid
             task.applied_at = _now()
             task.updated_at = task.applied_at
@@ -1066,7 +1120,7 @@ def _apply_task_entity_targets(
     raise HTTPException(status_code=422, detail="Task apply currently supports cable, cabinet, and device entities.")
 
 
-def _apply_task_crew_member_updates(session: Session, *, task: db.Task) -> list[CrewMemberUpdateRecord]:
+def _apply_task_crew_member_updates(session: Session, *, task: db.Task, user: AuthUser) -> list[CrewMemberUpdateRecord]:
     updates_payload = task.target_payload.get("crew_member_updates", [])
     if updates_payload is None:
         return []
@@ -1091,15 +1145,18 @@ def _apply_task_crew_member_updates(session: Session, *, task: db.Task) -> list[
         if "active" in item:
             if not isinstance(item["active"], bool):
                 raise HTTPException(status_code=422, detail="Crew member update active must be boolean.")
-            member.active = item["active"]
+            active = item["active"]
+        else:
+            active = member.active
         if "status" in item:
-            member.active = _crew_member_status_to_active(item["status"])
+            active = _crew_member_status_to_active(item["status"])
+        role = member.role_in_crew
         if "role_in_crew" in item:
             role = item["role_in_crew"]
             if not isinstance(role, str):
                 raise HTTPException(status_code=422, detail="Crew member update role_in_crew must be a string.")
             _validate_choice(role, CREW_ROLES, "crew role")
-            member.role_in_crew = role
+        workforce.set_membership(session, crew_uid, personnel_uid, role, active, user)
         after = {"active": member.active, "role_in_crew": member.role_in_crew}
         if before != after:
             applied_updates.append(CrewMemberUpdateRecord(crew_uid=crew_uid or "", personnel_uid=personnel_uid, before=before, after=after))
@@ -1350,19 +1407,21 @@ def _ensure_user(session: Session, user: AuthUser) -> None:
         existing.role = user.role.value
 
 
-def _personnel_record(row: db.Personnel) -> PersonnelRecord:
+def _personnel_record(row: db.Personnel, user: AuthUser | None = None) -> PersonnelRecord:
+    private = bool(user and (user.role.value == 'manager' or row.user_uid == user.uid))
     return PersonnelRecord(
         uid=row.uid,
+        employee_uuid=str(row.employee_uuid) if row.employee_uuid else None,
         project_uid=row.project_uid,
         employee_uid=row.employee_uid,
         user_uid=row.user_uid,
         display_name=row.display_name,
-        email=row.email,
-        phone=row.phone,
+        email=row.email if private else None,
+        phone=row.phone if private else None,
         trade=row.trade,
         company=row.company,
         active=row.active,
-        metadata_json=dict(row.metadata_json),
+        metadata_json=dict(row.metadata_json) if user and user.role.value == 'manager' else {},
     )
 
 
@@ -1407,6 +1466,14 @@ def _task_record(session: Session, row: db.Task) -> TaskRecord:
         title=row.title,
         description=row.description,
         task_type=row.task_type,
+        is_flexible=row.is_flexible,
+        claim_mode=row.claim_mode,
+        claimed_by_personnel_uid=row.claimed_by_personnel_uid,
+        shift_uid=row.shift_uid,
+        published_at=row.published_at,
+        claimed_at=row.claimed_at,
+        work_area_uid=row.work_area_uid,
+        required_skills=list(row.required_skills),
         status=row.status,
         priority=row.priority,
         created_by_user_uid=row.created_by_user_uid,

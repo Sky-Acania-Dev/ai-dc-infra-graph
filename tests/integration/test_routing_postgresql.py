@@ -83,7 +83,7 @@ class RoutingPostgreSQLTests(unittest.TestCase):
         north = next(b for b in data['bands'] if b['code'] == 'NORTH')['uid']
         result = preview_route(graph, resolved, f'passage:{north}:station:0:tier:1',
                                f"passage:{north}:station:{resolved['geometry']['hall_length_in']}:tier:1")
-        self.assertEqual(result.planar_length_in, 11544)
+        self.assertEqual(result.planar_length_in, 11160)
         self.assertEqual(result.vertical_transition_count, 0)
         self.assertEqual(len(resolved['geometry']['gaps']), 4)
 

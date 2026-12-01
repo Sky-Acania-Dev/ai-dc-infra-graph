@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import type { SelectionGesture, SelectionMode } from "../App";
 import type { CableGroupSourceRecord, EntityGroupRecord } from "../types";
+import type { SaveEntityGroupPayload, UpdateEntityGroupPayload } from "../api";
+import { CableGroupFilterEditor } from "../groups/CableGroupFilterEditor";
+import { cableGroupDefinition, endpointSummary, isTrackerWorkGroup } from "../groups/cableGroupFilters";
 
 type EntityGroupsPanelProps = {
+  projectUid: string;
   groups: EntityGroupRecord[];
   activeGroupUid: string | null;
   selectedGroupUids: string[];
   selectedCableUids: string[];
+  mapSelectedRackUids?: string[];
   selectionMode: SelectionMode;
   canManage: boolean;
   cableSourceGroups: CableGroupSourceRecord[];
@@ -14,8 +19,8 @@ type EntityGroupsPanelProps = {
   removingGroupUids: string[];
   isCreatingFromCableGroup: boolean;
   isCreatingMissingCableGroups: boolean;
-  onCreateGroup: (name: string, description: string) => void;
-  onUpdateGroup: (groupUid: string, payload: { name?: string; description?: string; member_uids?: string[] }) => void;
+  onCreateGroup: (payload: SaveEntityGroupPayload) => Promise<void>;
+  onUpdateGroup: (groupUid: string, payload: UpdateEntityGroupPayload) => Promise<void>;
   onDeleteGroup: (groupUid: string) => void;
   onSelectGroup: (groupUid: string, gesture: SelectionGesture) => void;
   onClearGroupSelection: () => void;
@@ -25,10 +30,12 @@ type EntityGroupsPanelProps = {
 };
 
 export function EntityGroupsPanel({
+  projectUid,
   groups,
   activeGroupUid,
   selectedGroupUids,
   selectedCableUids,
+  mapSelectedRackUids = [],
   selectionMode,
   canManage,
   cableSourceGroups,
@@ -46,12 +53,10 @@ export function EntityGroupsPanel({
   onCreateFromCableGroups,
 }: EntityGroupsPanelProps) {
   const [isCreateExpanded, setIsCreateExpanded] = useState(false);
-  const [draftName, setDraftName] = useState("");
-  const [draftDescription, setDraftDescription] = useState("");
   const [sourceGroupValue, setSourceGroupValue] = useState("");
   const [editingUid, setEditingUid] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editDescription, setEditDescription] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [updatingUid, setUpdatingUid] = useState<string | null>(null);
   const activeGroup = groups.find((group) => group.uid === activeGroupUid) ?? null;
   const selectedGroups = selectedGroupUids.map((uid) => groups.find((group) => group.uid === uid)).filter((group): group is EntityGroupRecord => Boolean(group));
   const selectedActionCount = useMemo(() => {
@@ -71,7 +76,7 @@ export function EntityGroupsPanel({
   );
   const selectedSourceGroupExists = existingCableGroupNames.has(sourceGroupValue);
   const isSourceImportBusy = isLoading || isCreatingFromCableGroup || isCreatingMissingCableGroups;
-  const isMutationBusy = isSourceImportBusy || removingGroupUids.length > 0;
+  const isMutationBusy = isSourceImportBusy || removingGroupUids.length > 0 || updatingUid !== null;
   const sourceImportMessage = isCreatingMissingCableGroups
     ? "Creating missing groups..."
     : isCreatingFromCableGroup
@@ -90,15 +95,6 @@ export function EntityGroupsPanel({
       setSourceGroupValue(cableSourceGroups[0]?.group ?? "");
     }
   }, [cableSourceGroups, sourceGroupValue]);
-
-  function submitCreate() {
-    const name = draftName.trim();
-    if (!name || !canManage || isMutationBusy) return;
-    onCreateGroup(name, draftDescription.trim());
-    setDraftName("");
-    setDraftDescription("");
-    setIsCreateExpanded(false);
-  }
 
   function openCreateCard() {
     if (isMutationBusy) return;
@@ -119,15 +115,13 @@ export function EntityGroupsPanel({
 
   function startEdit(group: EntityGroupRecord) {
     setEditingUid(group.uid);
-    setEditName(group.name);
-    setEditDescription(group.description);
   }
 
-  function saveEdit(group: EntityGroupRecord) {
-    const name = editName.trim();
-    if (!name || !canManage || isMutationBusy) return;
-    onUpdateGroup(group.uid, { name, description: editDescription.trim() });
-    setEditingUid(null);
+  async function toggleAutoUpdate(group: EntityGroupRecord, enabled: boolean) {
+    setUpdatingUid(group.uid); setActionError("");
+    try { await onUpdateGroup(group.uid, {auto_update: enabled}); }
+    catch (reason) { setActionError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setUpdatingUid(null); }
   }
 
   function stopNestedClick(event: MouseEvent) {
@@ -144,39 +138,21 @@ export function EntityGroupsPanel({
       <h1>Entity Groups</h1>
       {canManage ? (
         isCreateExpanded ? (
-          <div className="entity-group-create entity-group-create-accent is-expanded" onClick={onClearGroupSelection}>
-            <input
-              disabled={isMutationBusy}
-              onChange={(event) => setDraftName(event.target.value)}
-              placeholder="New cable group"
-              value={draftName}
-            />
-            <textarea
-              disabled={isMutationBusy}
-              onChange={(event) => setDraftDescription(event.target.value)}
-              placeholder="Description"
-              rows={2}
-              value={draftDescription}
-            />
-            <div className="entity-group-actions">
-              <button disabled={!draftName.trim() || isMutationBusy} onClick={submitCreate} type="button">
-                Add Group
-              </button>
-              <button disabled={isMutationBusy} onClick={() => setIsCreateExpanded(false)} type="button">
-                Cancel
-              </button>
-            </div>
+          <div className="entity-group-create entity-group-create-accent is-expanded">
+            <CableGroupFilterEditor key={projectUid} projectUid={projectUid} disabled={isMutationBusy} mapSelectedRackUids={mapSelectedRackUids}
+              onSave={async payload => {await onCreateGroup(payload); setIsCreateExpanded(false);}}
+              onCancel={() => setIsCreateExpanded(false)} />
           </div>
         ) : (
           <div className="entity-group-create entity-group-create-accent is-collapsed" onClick={openCreateCard}>
             <button disabled={isMutationBusy} onClick={openCreateCard} type="button">
-              {draftName.trim() ? `Add ${draftName.trim()} Group` : "Add Group"}
+              Add Group
             </button>
           </div>
         )
       ) : null}
       {canManage && (isLoading || cableSourceGroups.length > 0) ? (
-        <div className="entity-group-create entity-group-source-import" aria-busy={isSourceImportBusy}>
+        <details className="entity-group-source-shortcuts"><summary>Import existing cable GROUPs</summary><div className="entity-group-create entity-group-source-import" aria-busy={isSourceImportBusy}>
           <select disabled={isSourceImportBusy || cableSourceGroups.length === 0} value={sourceGroupValue} onChange={(event) => setSourceGroupValue(event.target.value)}>
             {cableSourceGroups.map((sourceGroup) => (
               <option key={sourceGroup.group} value={sourceGroup.group}>
@@ -201,8 +177,9 @@ export function EntityGroupsPanel({
             {isCreatingMissingCableGroups ? "Creating..." : `Create Missing (${missingSourceGroups.length})`}
           </button>
           {sourceImportMessage ? <div className="entity-group-source-overlay">{sourceImportMessage}</div> : null}
-        </div>
+        </div></details>
       ) : null}
+      {actionError && <p role="alert" className="group-filter-error">{actionError}</p>}
       <div className="entity-group-list">
         {groups.map((group) => {
           const isActive = group.uid === activeGroup?.uid;
@@ -210,6 +187,7 @@ export function EntityGroupsPanel({
           const isEditing = editingUid === group.uid;
           const isExpanded = isSelected || isEditing;
           const isRemoving = removingGroupUids.includes(group.uid);
+          const definition = cableGroupDefinition(group);
           return (
             <article
               aria-busy={isRemoving}
@@ -224,13 +202,10 @@ export function EntityGroupsPanel({
               }}
             >
               {isEditing ? (
-                <div className="entity-group-edit" onClick={stopNestedClick}>
-                  <input value={editName} onChange={(event) => setEditName(event.target.value)} />
-                  <textarea rows={2} value={editDescription} onChange={(event) => setEditDescription(event.target.value)} />
-                  <div className="entity-group-actions">
-                    <button onClick={() => saveEdit(group)} type="button">Save</button>
-                    <button onClick={() => setEditingUid(null)} type="button">Cancel</button>
-                  </div>
+                <div className="entity-group-edit" onClick={stopNestedClick} onMouseDown={stopNestedClick}>
+                  <CableGroupFilterEditor key={group.uid} projectUid={group.project_uid} group={group} disabled={isMutationBusy} mapSelectedRackUids={mapSelectedRackUids}
+                    onSave={async payload => {await onUpdateGroup(group.uid, payload); setEditingUid(null);}}
+                    onCancel={() => setEditingUid(null)} />
                 </div>
               ) : (
                 <>
@@ -242,13 +217,20 @@ export function EntityGroupsPanel({
                     <>
                       {group.description ? <p>{group.description}</p> : null}
                       <MemberSummary group={group} />
+                      {definition && <div className="group-filter-saved" onClick={stopNestedClick} onMouseDown={stopNestedClick}>
+                        <p>From: {endpointSummary(definition.filter.from_endpoint)}</p>
+                        <p>To: {endpointSummary(definition.filter.to_endpoint)}</p>
+                        <p>{definition.filter.cable_types.join(", ") || "All cable types"} · {definition.filter.direction === "either" ? "Either direction" : "A → Z"}</p>
+                        <label className="group-filter-switch"><input type="checkbox" role="switch" aria-label={`Auto-update ${group.name}`} checked={definition.auto_update}
+                          disabled={!canManage || isMutationBusy} onChange={event => {void toggleAutoUpdate(group, event.target.checked);}} />Auto-update</label>
+                      </div>}
                       <div className="entity-group-meta">
                         <span>{group.entity_type}</span>
                         <span>{group.owner_user_uid ?? "shared"}</span>
                       </div>
                       {canManage ? (
                         <div className="entity-group-actions" onClick={stopNestedClick}>
-                          <button disabled={isRemoving || isMutationBusy} onClick={() => startEdit(group)} type="button">Modify</button>
+                          {!isTrackerWorkGroup(group) && <button disabled={isRemoving || isMutationBusy} onClick={() => startEdit(group)} type="button">Modify</button>}
                           <button disabled={isRemoving || isMutationBusy} onClick={() => onDeleteGroup(group.uid)} type="button">Remove</button>
                         </div>
                       ) : null}
@@ -257,7 +239,7 @@ export function EntityGroupsPanel({
                 </>
               )}
               {isRemoving ? <div className="entity-group-card-overlay">Removing group...</div> : null}
-              {isActive && canManage && selectedGroupUids.length > 0 ? (
+              {isActive && canManage && selectedGroups.length > 0 && selectedGroups.every((entry) => !isTrackerWorkGroup(entry)) ? (
                 <div className="entity-group-members" onClick={stopNestedClick}>
                   <div className="entity-group-members-header">
                     <span>Group actions</span>
@@ -292,6 +274,7 @@ function MemberSummary({ group }: { group: EntityGroupRecord }) {
 }
 
 function memberTypeSummary(group: EntityGroupRecord): Array<{ entityType: string; count: number }> {
+  if (isTrackerWorkGroup(group)) return [{ entityType: group.entity_type, count: group.member_count }];
   const counts = new Map<string, number>();
   for (const member of group.members) {
     counts.set(member.entity_type, (counts.get(member.entity_type) ?? 0) + 1);

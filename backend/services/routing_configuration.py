@@ -11,6 +11,8 @@ from backend.persistence.postgresql import routing_models as db
 from backend.schemas import routing as schema
 from backend.services.routing_geometry import resolve_geometry
 
+LBB01_SECTION_EXTRA_GAP_IN = 120
+
 RESOURCES = {
     'sections': (db.RoutingSection, schema.SectionInput),
     'bands': (db.RoutingBand, schema.BandInput),
@@ -53,8 +55,8 @@ def snapshot(session: Session, uid: str) -> dict:
     for resource, (model, _) in RESOURCES.items():
         result[resource.replace('-', '_')] = [record(row) for row in session.scalars(
             select(model).where(model.routing_layout_uid == uid).order_by(model.uid))]
-    # The global graph/overview needs revision metadata, never every explicit cable ID.
-    columns = [c for c in db.RoutingBundleContents.__table__.columns if c.name != 'units']
+    # The global graph/overview needs revision metadata, not units or pair overrides.
+    columns = [c for c in db.RoutingBundleContents.__table__.columns if c.name not in ('units', 'pair_grid')]
     result['bundle_contents'] = [dict(row._mapping) for row in session.execute(select(*columns)
         .where(db.RoutingBundleContents.routing_layout_uid == uid).order_by(db.RoutingBundleContents.uid))]
     return result
@@ -96,7 +98,11 @@ def resolved_layout(session: Session, uid: str) -> dict:
     # Read the existing inventory; these are presentation records, not duplicate Cabinets.
     result['cabinets'] = [dict(cabinet_uid=c.uid, cabinet_id=c.cabinet_id, data_hall_id=rooms[c.room_uid].room_id,
                                category=c.category, cabinet_group=c.cabinet_group, source_row=c.source_row,
-                               source_col=c.source_col) for c in sorted(linked.values(), key=lambda c: c.uid)]
+                               source_col=c.source_col, rack_tag=(c.layout or {}).get('rack_tag'),
+                               fdp_nearest_rack_id=(c.layout or {}).get('fdp_nearest_rack_id'))
+                          for c in sorted(linked.values(), key=lambda c: c.uid)]
+    from backend.services.routing_lbb01_rack_trays import resolve_rack_trays
+    result['rack_trays'] = resolve_rack_trays(result)
     return result
 
 
@@ -164,7 +170,12 @@ def initialize_lbb01(session: Session, building_id: str = 'A'):
         raise RoutingConfigurationError('Import the LBB01 DH1 rooms first. Initialization requires an existing DH1 or DH1-1 Room.')
     layout = find_layout(session, 'LBB01', building_id, 'DH1')
     if layout is None:
-        measured = {'bottom_basket_elevation_in': 98, 'north_south_top_elevation_in': 116, 'longitudinal_direction': 'EAST'} if building_id == 'A' else {}
+        measured = {
+            'section_extra_gap_in': LBB01_SECTION_EXTRA_GAP_IN,
+            'bottom_basket_elevation_in': 98,
+            'north_south_top_elevation_in': 116,
+            'longitudinal_direction': 'EAST',
+        } if building_id == 'A' else {}
         layout = create_layout(session, {'room_uid': room.uid, **measured})
         initialize_confirmed_rows(session, layout)
     else:

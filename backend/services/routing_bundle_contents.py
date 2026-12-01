@@ -88,7 +88,8 @@ def _view(context, section_end):
     from backend.services.routing_section_order import group_positions, rack_positions
     positions=rack_positions(data)
     for unit in units:
-        if unit['kind']=='RACK_PAIR':unit.update(group_positions(data,unit,positions))
+        if pair := unit.get('rack_pair'):
+            unit.update(group_positions(data,pair,positions))
     return dict(bundle_placement_uid=context.placement.uid, parent_enabled=context.placement.enabled, requested_end=section_end,
         defined_end=selected.section_end if selected else None, inherited=bool(selected and selected.section_end!=section_end),
         version=context.version(), grid_columns=columns, grid_rows=rows, cells=cells, units=units,
@@ -96,6 +97,7 @@ def _view(context, section_end):
         coverage_scope='EXPLICIT_UNITS' if context.parent_members is None else 'PARENT_MEMBERSHIP',
         status='STALE' if errors else 'UNCONFIGURED' if selected is None else 'PARTIAL' if unassigned else 'CONFIGURED',
         errors=sorted(set(errors)), notes=selected.notes if selected else None,
+        pair_grid=selected.pair_grid if selected else None,
         physical_packing_verified=False, route_assignments_changed=False)
 
 
@@ -118,12 +120,15 @@ def write_contents(session, layout_uid, placement_uid, section_end, request, *, 
         for unit in request.units:
             value, info, members, error = context.resolve(unit.model_dump())
             if error:raise config.RoutingConfigurationError(error)
+            if request.pair_grid and request.pair_grid.cable_types is None and not info.get('rack_pair'):
+                raise config.RoutingConfigurationError('Every unit in a nested grid must belong to one rack pair.')
             if info['unit_uid'] in identities or used & members:
                 raise config.RoutingConfigurationError('A cable may belong to only one atomic unit in this sectional arrangement.')
             identities.add(info['unit_uid']); used.update(members); units.append(value)
         units.sort(key=lambda u:(u['layer'],u['position'],unit_identity(layout_uid,u)))
         row = row or routing.RoutingBundleContents(uid=str(uuid4()),routing_layout_uid=layout_uid,bundle_placement_uid=placement_uid,section_end=section_end)
         row.grid_columns,row.grid_rows,row.units,row.notes = request.grid_columns,request.grid_rows,units,request.notes
+        row.pair_grid = request.pair_grid.model_dump(mode='json') if request.pair_grid else None
         session.add(row)
     session.flush()
     return get_contents(session,layout_uid,placement_uid,section_end)

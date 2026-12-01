@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, Text, UniqueConstraint, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -200,6 +201,39 @@ class Cable(TimestampColumns, Base):
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 
+class CableProgressEstimate(Base):
+    __tablename__ = "cable_progress_estimates"
+    __table_args__ = (
+        CheckConstraint("percent >= 0 AND percent <= 100", name="ck_cable_progress_estimates_percent"),
+        CheckConstraint("milestone in ('printed','labeled','layout','routed','patched','dressed')", name="ck_cable_progress_estimates_milestone"),
+    )
+
+    project_uid: Mapped[str] = mapped_column(ForeignKey("projects.uid"), primary_key=True)
+    cell_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    milestone: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    scope_token: Mapped[str] = mapped_column(Text, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reported_by: Mapped[str] = mapped_column(ForeignKey("users.uid"), nullable=False)
+
+
+class CableMilestone(Base):
+    __tablename__ = "cable_milestones"
+    __table_args__ = (
+        CheckConstraint("percent >= 0 AND percent <= 100", name="ck_cable_milestones_percent"),
+        CheckConstraint("milestone IN ('printed', 'labeled', 'layout', 'routed', 'patched', 'dressed')", name="ck_cable_milestones_name"),
+    )
+
+    cable_uid: Mapped[str] = mapped_column(ForeignKey("cables.uid", ondelete="CASCADE"), primary_key=True)
+    milestone: Mapped[str] = mapped_column(Text, primary_key=True)
+    percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reported_by: Mapped[str | None] = mapped_column(ForeignKey("users.uid"))
+
+
 class LadderRackJunction(TimestampColumns, Base):
     __tablename__ = "ladder_rack_junctions"
     __table_args__ = (
@@ -325,11 +359,14 @@ class Personnel(TimestampColumns, Base):
     __tablename__ = "personnel"
     __table_args__ = (
         UniqueConstraint("project_uid", "employee_uid", name="uq_personnel_project_employee_uid"),
+        CheckConstraint("employment_status in ('active','leave','inactive','terminated')", name="ck_personnel_employment_status"),
+        CheckConstraint("operational_role in ('worker','lead','general_foreman','site_manager')", name="ck_personnel_operational_role"),
         Index("ix_personnel_project_active", "project_uid", "active"),
         Index("ix_personnel_user", "user_uid"),
     )
 
     uid: Mapped[str] = mapped_column(Text, primary_key=True)
+    employee_uuid: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False, unique=True, default=uuid4, server_default=func.gen_random_uuid())
     project_uid: Mapped[str] = mapped_column(ForeignKey("projects.uid"), nullable=False)
     employee_uid: Mapped[str] = mapped_column(Text, nullable=False)
     user_uid: Mapped[str | None] = mapped_column(ForeignKey("users.uid"))
@@ -339,6 +376,12 @@ class Personnel(TimestampColumns, Base):
     trade: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     company: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    employment_status: Mapped[str] = mapped_column(Text, nullable=False, server_default="active")
+    skills: Mapped[list[str]] = jsonb_list()
+    qualifications: Mapped[list[dict[str, Any]]] = jsonb_list()
+    dossier: Mapped[dict[str, Any]] = jsonb_dict()
+    operational_role: Mapped[str] = mapped_column(Text, nullable=False, server_default="worker")
+    can_dispatch: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     metadata_json: Mapped[dict[str, Any]] = jsonb_dict()
 
 
@@ -360,8 +403,9 @@ class Crew(TimestampColumns, Base):
 class CrewMember(Base):
     __tablename__ = "crew_members"
     __table_args__ = (
-        CheckConstraint("role_in_crew in ('lead', 'member', 'foreman')", name="ck_crew_members_role"),
+        CheckConstraint("role_in_crew in ('lead', 'assistant_lead', 'member', 'foreman')", name="ck_crew_members_role"),
         Index("ix_crew_members_personnel", "personnel_uid", "active"),
+        Index("uq_crew_one_leader", "crew_uid", unique=True, postgresql_where=text("active AND role_in_crew = 'lead'")),
     )
 
     crew_uid: Mapped[str] = mapped_column(ForeignKey("crews.uid", ondelete="CASCADE"), primary_key=True)
@@ -488,26 +532,33 @@ class Task(TimestampColumns, Base):
     __tablename__ = "tasks"
     __table_args__ = (
         CheckConstraint(
-            "task_type in ('cable_pull', 'cable_dress', 'cable_termination', 'cable_test', 'cable_label', 'cable_rework', 'cable_retirement', 'cable_removal', 'inspection')",
-            name="ck_tasks_task_type",
-        ),
-        CheckConstraint(
             "status in ('draft', 'assigned', 'in_progress', 'submitted', 'approved', 'denied', 'cancelled', 'abandoned', 'superseded')",
             name="ck_tasks_status",
         ),
         CheckConstraint("priority in ('low', 'normal', 'high', 'urgent')", name="ck_tasks_priority"),
         CheckConstraint("entity_type in ('cable', 'cabinet', 'device', 'port', 'bundle')", name="ck_tasks_entity_type"),
+        CheckConstraint("claim_mode in ('individual','crew','either')", name="ck_tasks_claim_mode"),
+        CheckConstraint("NOT is_flexible OR (NOT (assigned_crew_uid IS NOT NULL AND assigned_personnel_uid IS NOT NULL) AND (assigned_crew_uid IS NULL OR claim_mode <> 'individual') AND (assigned_personnel_uid IS NULL OR claim_mode <> 'crew'))", name="ck_flexible_exclusive_subject"),
         Index("ix_tasks_project_status", "project_uid", "status", "created_at"),
         Index("ix_tasks_assigned_crew", "assigned_crew_uid", "status"),
         Index("ix_tasks_assigned_personnel", "assigned_personnel_uid", "status"),
         Index("ix_tasks_review_queue", "project_uid", "status", "submitted_at"),
+        Index("ix_tasks_flexible_pool", "project_uid", "status", "published_at", postgresql_where=text("is_flexible AND deleted_at IS NULL")),
     )
 
     uid: Mapped[str] = mapped_column(Text, primary_key=True)
     project_uid: Mapped[str] = mapped_column(ForeignKey("projects.uid"), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
-    task_type: Mapped[str] = mapped_column(Text, nullable=False)
+    task_type: Mapped[str] = mapped_column(ForeignKey("task_definitions.uid"), nullable=False)
+    is_flexible: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    claim_mode: Mapped[str] = mapped_column(Text, nullable=False, server_default="individual")
+    claimed_by_personnel_uid: Mapped[str | None] = mapped_column(ForeignKey("personnel.uid"))
+    shift_uid: Mapped[str | None] = mapped_column(ForeignKey("work_shifts.uid"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    work_area_uid: Mapped[str | None] = mapped_column(ForeignKey("rooms.uid"))
+    required_skills: Mapped[list[str]] = jsonb_list()
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="draft")
     priority: Mapped[str] = mapped_column(Text, nullable=False, server_default="normal")
     created_by_user_uid: Mapped[str | None] = mapped_column(ForeignKey("users.uid"))
@@ -546,7 +597,7 @@ class TaskEvent(Base):
     __tablename__ = "task_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type in ('created', 'assigned', 'started', 'submitted', 'approved', 'denied', 'cancelled', 'abandoned', 'superseded', 'applied')",
+            "event_type in ('created', 'assigned', 'started', 'submitted', 'approved', 'denied', 'cancelled', 'abandoned', 'superseded', 'applied', 'published', 'claimed', 'released')",
             name="ck_task_events_type",
         ),
         Index("ix_task_events_task_created", "task_uid", "created_at"),
@@ -738,6 +789,30 @@ class SourceCableRow(Base):
     cable_uid: Mapped[str | None] = mapped_column(ForeignKey("cables.uid"))
 
 
+class FdpCircuitDesign(Base):
+    __tablename__ = "fdp_circuit_designs"
+    __table_args__ = (
+        Index("ix_fdp_circuit_designs_cable", "cable_uid"),
+        UniqueConstraint("source_import_uid", "a_fdp_port", name="uq_fdp_circuit_designs_a_fdp"),
+        UniqueConstraint("source_import_uid", "z_fdp_port", name="uq_fdp_circuit_designs_z_fdp"),
+    )
+
+    source_import_uid: Mapped[str] = mapped_column(ForeignKey("source_imports.uid"), primary_key=True)
+    # These are identities as of the design revision. A later topology import can retire them.
+    cable_uid: Mapped[str] = mapped_column(Text, primary_key=True)
+    source_sheet: Mapped[str] = mapped_column(Text, nullable=False)
+    source_row: Mapped[int] = mapped_column(Integer, nullable=False)
+    a_port_uid: Mapped[str] = mapped_column(Text, nullable=False)
+    z_port_uid: Mapped[str] = mapped_column(Text, nullable=False)
+    a_fdp_port: Mapped[str] = mapped_column(Text, nullable=False)
+    z_fdp_port: Mapped[str] = mapped_column(Text, nullable=False)
+    a_fdp_rack_uid: Mapped[str] = mapped_column(Text, nullable=False)
+    z_fdp_rack_uid: Mapped[str] = mapped_column(Text, nullable=False)
+    cable_type: Mapped[str] = mapped_column(Text, nullable=False)
+    a_optic: Mapped[str] = mapped_column(Text, nullable=False)
+    z_optic: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class ValidationFinding(Base):
     __tablename__ = "validation_findings"
     __table_args__ = (
@@ -753,3 +828,7 @@ class ValidationFinding(Base):
     entity_uid: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     payload: Mapped[dict[str, Any]] = jsonb_dict()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# Register additive workforce tables for all metadata consumers, including Alembic.
+from backend.persistence.postgresql import workforce_models as workforce_models  # noqa: E402,F401

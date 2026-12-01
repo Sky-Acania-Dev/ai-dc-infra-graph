@@ -19,6 +19,15 @@ def unit_identity(layout_uid, unit):
     return 'content-unit:' + str(uuid5(NAMESPACE_URL, layout_uid + ':' + json.dumps(key, separators=(',', ':'))))
 
 
+def rack_pair_info(source_uid, destination_uid, source_label, destination_label, cable_type=None):
+    return dict(source_cabinet_uid=source_uid, destination_cabinet_uid=destination_uid,
+                label=f'{source_label} ↔ {destination_label}', cable_type=cable_type)
+
+
+def cabinet_order(cabinet_id, uid):
+    return (0, int(cabinet_id), uid) if cabinet_id.isdigit() else (1, cabinet_id, uid)
+
+
 def resolve_unit(session, layout, unit):
     """Return canonical selector, display metadata and real cable IDs on demand."""
     room, rooms = content_scope(session, layout)
@@ -32,14 +41,26 @@ def resolve_unit(session, layout, unit):
                     a.building_uid == room.building_uid, z.building_uid == room.building_uid,
                     ca.deleted_at.is_(None),cz.deleted_at.is_(None),ca.room_uid.in_(rooms),cz.room_uid.in_(rooms),
                     ca.project_uid==room.project_uid,cz.project_uid==room.project_uid,ca.building_uid==room.building_uid,cz.building_uid==room.building_uid))
+    pair = None
     if unit['kind'] == 'CABLE_LIST':
         query = query.where(db.Cable.uid.in_(unit['cable_uids']))
         label = unit.get('label') or (unit['cable_uids'][0] if len(unit['cable_uids'])==1 else f"{len(unit['cable_uids'])} explicitly selected cables")
         review_uid = None
+        rows = session.execute(query.add_columns(ca.uid, ca.cabinet_id, cz.uid, cz.cabinet_id, db.Cable.cable_type)).all()
+        members = {row[0] for row in rows}
+        types = {row[5] for row in rows}
+        inventory_cable_type = next(iter(types)) if len(types) == 1 else None
+        pairs = {tuple(sorted(((a_uid, a_id), (z_uid, z_id)), key=lambda c: cabinet_order(c[1], c[0])))
+                 for _, a_uid, a_id, z_uid, z_id, _ in rows}
+        if len(pairs) == 1:
+            (auid, aid), (zuid, zid) = next(iter(pairs))
+            if auid != zuid:
+                pair = rack_pair_info(auid, zuid, aid, zid, inventory_cable_type)
     else:
+        inventory_cable_type = unit['cable_type']
         cabinets = [session.get(db.Cabinet, unit[k]) for k in ('source_cabinet_uid', 'destination_cabinet_uid')]
         if all(cabinets):
-            cabinets.sort(key=lambda c: (0, int(c.cabinet_id), c.uid) if c.cabinet_id.isdigit() else (1, c.cabinet_id, c.uid))
+            cabinets.sort(key=lambda c: cabinet_order(c.cabinet_id, c.uid))
             value.update(source_cabinet_uid=cabinets[0].uid, destination_cabinet_uid=cabinets[1].uid)
         auid, zuid = value['source_cabinet_uid'], value['destination_cabinet_uid']
         query = query.where(db.Cable.cable_type == unit['cable_type'], or_(
@@ -48,13 +69,15 @@ def resolve_unit(session, layout, unit):
         review_uid = 'review-group:' + str(uuid5(NAMESPACE_URL, f"{layout.uid}:{auid}:{zuid}:{unit['cable_type']}"))
         if any(c is None or c.deleted_at is not None or c.room_uid not in rooms or (c.project_uid, c.building_uid) != (room.project_uid, room.building_uid) for c in cabinets):
             raise RoutingConfigurationError('Both unit endpoints must be active cabinets in this routing hall.')
-    members = set(session.scalars(query))
+        pair = rack_pair_info(auid, zuid, cabinets[0].cabinet_id, cabinets[1].cabinet_id, unit['cable_type'])
+        members = set(session.scalars(query))
     if unit['kind']=='CABLE_LIST' and members != set(unit['cable_uids']):
         raise RoutingConfigurationError('Every listed cable must be active and have active endpoints in this routing hall/building.')
     if not members:
         raise RoutingConfigurationError('The unit has no active cables matching its actual reference.')
     identity = unit_identity(layout.uid, value)
-    return value, dict(unit_uid=identity, resolved_label=label, cable_count=len(members), review_group_uid=review_uid), members
+    return value, dict(unit_uid=identity, resolved_label=label, cable_count=len(members), review_group_uid=review_uid,
+                       rack_pair=pair, inventory_cable_type=inventory_cable_type), members
 
 
 def content_reference(data, placement):

@@ -14,10 +14,14 @@ import type {
   EntityGroupRecord,
   OperationListResponse,
   OperationResponse,
+  PlannedFdpCircuitPage,
+  PlannedFdpConnectionsResponse,
   ProjectCatalog,
   TopologyEnums,
   ValidationResponse,
 } from "./types";
+
+import type { CableGroupFilter, CableFilterOptions, CableFilterPreview } from "./groups/cableGroupFilters";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 
@@ -39,17 +43,20 @@ export async function fetchProjectCatalog(): Promise<ProjectCatalog> {
 
 
 export type SaveEntityGroupPayload = {
+  project_uid?: string;
   name: string;
   description?: string;
   entity_type?: string;
   member_uids?: string[];
   metadata_json?: Record<string, unknown>;
+  cable_filter?: CableGroupFilter;
+  auto_update?: boolean;
 };
 
 export type UpdateEntityGroupPayload = Partial<Omit<SaveEntityGroupPayload, "entity_type">>;
 
-export async function fetchCableSourceGroups(): Promise<CableGroupSourceRecord[]> {
-  const response = await fetch(`${API_BASE_URL}/entity-groups/source-cable-groups`);
+export async function fetchCableSourceGroups(projectUid?: string): Promise<CableGroupSourceRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/entity-groups/source-cable-groups${projectUid ? `?project_uid=${encodeURIComponent(projectUid)}` : ""}`);
   if (response.status === 404 || response.status === 400) {
     return [];
   }
@@ -66,6 +73,7 @@ export type EntityGroupFilterPayload = {
 };
 
 export async function createEntityGroupFromFilter(payload: {
+  project_uid?: string;
   name: string;
   description?: string;
   entity_type?: string;
@@ -83,9 +91,10 @@ export async function createEntityGroupFromFilter(payload: {
   return response.json();
 }
 
-export async function createEntityGroupFromCableGroup(sourceGroup: string): Promise<EntityGroupRecord> {
+export async function createEntityGroupFromCableGroup(sourceGroup: string, projectUid?: string): Promise<EntityGroupRecord> {
   return createEntityGroupFromFilter({
     name: sourceGroup,
+    project_uid: projectUid,
     description: `Imported from cable GROUP ${sourceGroup}.`,
     entity_type: "cable",
     filter_payload: { version: 1, logic: "and", rules: [{ field: "group", operator: "equals", value: sourceGroup }] },
@@ -93,8 +102,9 @@ export async function createEntityGroupFromCableGroup(sourceGroup: string): Prom
   });
 }
 
-export async function fetchEntityGroups(entityType = "cable"): Promise<EntityGroupRecord[]> {
+export async function fetchEntityGroups(entityType = "cable", projectUid?: string): Promise<EntityGroupRecord[]> {
   const params = new URLSearchParams({ entity_type: entityType });
+  if (projectUid) params.set("project_uid", projectUid);
   const response = await fetch(`${API_BASE_URL}/entity-groups?${params.toString()}`);
   if (response.status === 404 || response.status === 400) {
     return [];
@@ -102,6 +112,19 @@ export async function fetchEntityGroups(entityType = "cable"): Promise<EntityGro
   if (!response.ok) {
     throw new Error(await errorMessage(response, "Failed to load entity groups"));
   }
+  return response.json();
+}
+
+export async function fetchCableFilterOptions(projectUid: string, signal?: AbortSignal): Promise<CableFilterOptions> {
+  const response = await fetch(`${API_BASE_URL}/entity-groups/cable-filter-options?project_uid=${encodeURIComponent(projectUid)}`, {signal});
+  if (!response.ok) throw new Error(await errorMessage(response, "Could not load cable filter options"));
+  return response.json();
+}
+
+export async function previewCableGroupFilter(projectUid: string, cableFilter: CableGroupFilter, groupUid?: string, signal?: AbortSignal): Promise<CableFilterPreview> {
+  const response = await fetch(`${API_BASE_URL}/entity-groups/preview-cable-filter`, {method: "POST", signal,
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify({project_uid: projectUid, cable_filter: cableFilter, group_uid: groupUid})});
+  if (!response.ok) throw new Error(await errorMessage(response, "Could not preview matching cables"));
   return response.json();
 }
 
@@ -129,8 +152,9 @@ export async function updateEntityGroup(groupUid: string, payload: UpdateEntityG
   return response.json();
 }
 
-export async function fetchEntityGroupCables(groupUid: string): Promise<CableDetailResponse> {
-  const response = await fetch(`${API_BASE_URL}/entity-groups/${encodeURIComponent(groupUid)}/cables`);
+export async function fetchEntityGroupCables(groupUid: string, page?: { offset: number; limit: number }): Promise<CableDetailResponse> {
+  const query = page ? `?offset=${page.offset}&limit=${page.limit}` : "";
+  const response = await fetch(`${API_BASE_URL}/entity-groups/${encodeURIComponent(groupUid)}/cables${query}`);
   if (!response.ok) {
     throw new Error(await errorMessage(response, "Failed to load group cable details"));
   }
@@ -155,6 +179,13 @@ export async function deleteEntityGroup(groupUid: string): Promise<void> {
     throw new Error(await errorMessage(response, "Failed to delete entity group"));
   }
 }
+
+export async function removeEntityGroupMembers(groupUid: string, memberUids: string[]): Promise<EntityGroupRecord> {
+  const response = await fetch(`${API_BASE_URL}/entity-groups/${encodeURIComponent(groupUid)}/members`, {method: "DELETE",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify({member_uids: memberUids})});
+  if (!response.ok) throw new Error(await errorMessage(response, "Failed to remove group members"));
+  return response.json();
+}
 export async function fetchTopologyEnums(): Promise<TopologyEnums> {
   const response = await fetch(`${API_BASE_URL}/topology/enums`);
   if (!response.ok) {
@@ -163,8 +194,12 @@ export async function fetchTopologyEnums(): Promise<TopologyEnums> {
   return response.json();
 }
 
-export async function fetchCabinetLayout(dataHall: string, signal?: AbortSignal): Promise<CabinetLayoutItem[]> {
-  const response = await fetch(`${API_BASE_URL}/topology/layout/cabinets?data_hall=${encodeURIComponent(dataHall)}`, { signal });
+export async function fetchCabinetLayout(dataHall?: string, signal?: AbortSignal, category?: string): Promise<CabinetLayoutItem[]> {
+  const params = new URLSearchParams();
+  if (dataHall) params.set("data_hall", dataHall);
+  if (category) params.set("category", category);
+  const query = params.size ? `?${params}` : "";
+  const response = await fetch(`${API_BASE_URL}/topology/layout/cabinets${query}`, { signal });
   if (!response.ok) {
     throw new Error(`Failed to load cabinet layout: ${response.status}`);
   }
@@ -199,13 +234,40 @@ export async function fetchDataHallCables(
   if (!response.ok) {
     throw new Error(`Failed to load data hall cable details: ${response.status}`);
   }
-  return response.json();
+  const result: CableDetailResponse = await response.json();
+  // Historical change-order rows can be appended by the API; keep them in the selected type too.
+  return { ...result, cables: result.cables.filter(cable => cable.cable_type === cableType) };
 }
 
 export async function fetchCabinetDetail(cabinetUid: string): Promise<CabinetDetailResponse> {
   const response = await fetch(`${API_BASE_URL}/topology/cabinets/${encodeURIComponent(cabinetUid)}`);
   if (!response.ok) {
     throw new Error(`Failed to load cabinet detail: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function fetchPlannedFdpConnections(cabinetUid: string, signal: AbortSignal): Promise<PlannedFdpConnectionsResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/topology/cabinets/${encodeURIComponent(cabinetUid)}/planned-fdp-connections`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load planned FDP connections: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function fetchPlannedFdpCircuits(
+  cabinetUid: string, targetCabinetUid: string, offset: number, signal: AbortSignal,
+): Promise<PlannedFdpCircuitPage> {
+  const params = new URLSearchParams({ offset: String(offset), switch_cabinet_uid: targetCabinetUid });
+  const response = await fetch(
+    `${API_BASE_URL}/topology/cabinets/${encodeURIComponent(cabinetUid)}/planned-fdp-circuits?${params}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load planned FDP circuits: ${response.status}`);
   }
   return response.json();
 }

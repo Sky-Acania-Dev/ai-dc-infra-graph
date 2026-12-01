@@ -7,6 +7,16 @@ import type { ConceptualLayout } from "./conceptualLayout";
 import type { CableClass, CableReview, ResolvedLayout, ReviewGroup, Tier } from "./types";
 import { filterSummaryGroups, type RoutingSummaryFilter, type CableTypeFilter } from "./routingSummaryFilter";
 
+function countByCableClass(groups: Iterable<ReviewGroup | undefined>) {
+  const counts = new Map<CableClass, number>();
+  for (const group of groups) {
+    if (!group?.cable_class) continue;
+    const kind = group.cable_class;
+    counts.set(kind, (counts.get(kind) ?? 0) + group.count);
+  }
+  return counts;
+}
+
 export function CableReviewLayer({data, view, review, scale, selectedGroupUid, selectedSegmentId = null, onAttachment, tiers, focusedPairKey = null, viewport, selectedCabinetUids, selectionGroupUids = null, summaryFilter = null, cableTypeFilter = null}: {
   data: ResolvedLayout; view: ConceptualLayout; review: CableReview; scale: number; selectedGroupUid: string | null; selectedSegmentId?: string | null;
   onAttachment: (uid: string) => void;
@@ -23,6 +33,9 @@ export function CableReviewLayer({data, view, review, scale, selectedGroupUid, s
   const typeGroupUids = useMemo(()=>cableTypeFilter ? new Set(filterSummaryGroups(review.groups,null,cableTypeFilter).map(g=>g.uid)) : null, [review.groups,cableTypeFilter]);
   const focusedUids = new Set(focused.map(g=>g.uid));
   const groupsByUid = useMemo(()=>new Map(review.groups.map(g=>[g.uid,g])),[review.groups]);
+  const loadCableCounts = useMemo(() => new Map(review.loads.map(load => [load.id,
+    countByCableClass(load.group_uids.map(uid => groupsByUid.get(uid))),
+  ])), [review.loads, groupsByUid]);
   const attachmentGroups = useMemo(()=>{
     const byAttachment = new Map<string, {uid: string; tier: Tier; groups: ReviewGroup[]}>();
     for (const group of review.groups) if (group.route) for (const [uid, tier] of [[group.source_cabinet_uid,group.start_tier ?? 1],[group.destination_cabinet_uid,group.end_tier ?? 1]] as const) {
@@ -43,16 +56,19 @@ export function CableReviewLayer({data, view, review, scale, selectedGroupUid, s
       if (tiers && (load.tier ? !tiers.has(load.tier) : load.lower_tier && load.upper_tier && !tiers.has(load.lower_tier) && !tiers.has(load.upper_tier))) return null;
       const rawA = projectReviewPoint(data, view, load.source), rawB = projectReviewPoint(data, view, load.target);
       if (!rawA || !rawB || !visibleLine(rawA,rawB,viewport)) return null;
-      const a = offsetPoint(rawA,load.tier), b = offsetPoint(rawB,load.tier);
+      const a = load.edge_type === "RACK_TRAY" ? rawA : offsetPoint(rawA,load.tier);
+      const b = load.edge_type === "RACK_TRAY" ? rawB : offsetPoint(rawB,load.tier);
       const active = hasFocus ? load.group_uids.filter(uid=>focusedUids.has(uid)).map(uid=>groupsByUid.get(uid)!) : [];
       const muted = hasFocus && !active.length;
-      const classes = hasFocus ? [...new Set(active.flatMap(g=>g.cable_class ? [g.cable_class] : []))] : load.cable_classes;
+      const filteredCounts = hasFocus ? countByCableClass(active) : null;
+      const classes = filteredCounts ? [...filteredCounts.keys()] : load.cable_classes;
+      const stroke = {a,b,tier:load.tier??undefined,cableClasses:classes,cableCounts:filteredCounts ?? loadCableCounts.get(load.id),selected:specificFocus?!muted:selectedSegmentId===load.segment_id};
       if(compact && load.edge_type!=="VERTICAL"){
-        overview.push({a,b,tier:load.tier??undefined,cableClasses:classes,selected:specificFocus?!muted:selectedSegmentId===load.segment_id,muted});
+        overview.push({...stroke,muted});
         return null;
       }
       return <g key={load.id} pointerEvents="none" data-route-muted={muted || undefined} opacity={muted ? .35 : 1}>
-        {load.edge_type === "VERTICAL" ? <g><circle cx={a.x} cy={a.y} r={4*detail/scale} fill="#fff" stroke={muted ? "#94a3b8" : "#7855a1"} vectorEffect="non-scaling-stroke" />{(scale >= .8 || specificFocus && active.length > 0) && <text x={a.x+8/scale} y={a.y-6/scale} fontSize={10/scale}>T{load.lower_tier} ↕ T{load.upper_tier}</text>}</g> : <RouteStroke a={a} b={b} scale={scale} tier={load.tier ?? undefined} cableClasses={classes} selected={specificFocus ? !muted : selectedSegmentId === load.segment_id} />}
+        {load.edge_type === "VERTICAL" ? <g><circle cx={a.x} cy={a.y} r={4*detail/scale} fill="#fff" stroke={muted ? "#94a3b8" : "#7855a1"} vectorEffect="non-scaling-stroke" />{(scale >= .8 || specificFocus && active.length > 0) && <text x={a.x+8/scale} y={a.y-6/scale} fontSize={10/scale}>T{load.lower_tier} ↕ T{load.upper_tier}</text>}</g> : <RouteStroke {...stroke} scale={scale} />}
         <title>{`${load.cable_count.toLocaleString()} actual cables · ${load.group_uids.length} type/rack-pair groups · ${load.tier ? `Tier ${load.tier}` : `Tier ${load.lower_tier} ↕ ${load.upper_tier}`}`}</title>
       </g>;
     })}
@@ -66,11 +82,12 @@ export function CableReviewLayer({data, view, review, scale, selectedGroupUid, s
       connector.b = offsetPoint(connector.b,tier);
       const active = groups.filter(g=>focusedUids.has(g.uid));
       const muted = hasFocus && !active.length;
-      const classes = [...new Set((hasFocus ? active : groups).flatMap(g => g.cable_class ? [g.cable_class] : []))] as CableClass[];
-      if(compact)overview.push({...connector,tier,cableClasses:classes,selected:false,muted});
+      const cableCounts = countByCableClass(hasFocus ? active : groups);
+      const stroke = {...connector,tier,cableClasses:[...cableCounts.keys()],cableCounts};
+      if(compact)overview.push({...stroke,muted});
       if(compact && !interactive)return null;
       return <g key={`${uid}:${tier}`} data-route-muted={muted || undefined} opacity={muted ? .35 : 1}>
-        {!compact && <g pointerEvents="none"><RouteStroke {...connector} scale={scale} cableClasses={classes} tier={tier} /></g>}
+        {!compact && <g pointerEvents="none"><RouteStroke {...stroke} scale={scale} /></g>}
         {interactive && <g role="button" tabIndex={0} data-selectable="true" aria-label={`Inspect actual cable attachment ${data.cabinets.find(c => c.cabinet_uid === uid)?.cabinet_id}`}
           onClick={e=>{e.stopPropagation();onAttachment(uid);}} onKeyDown={e=>{if(e.key === "Enter" || e.key === " "){e.preventDefault();e.stopPropagation();onAttachment(uid);}}}>
           <rect x={Math.min(connector.a.x,connector.b.x)-8/scale} y={Math.min(connector.a.y,connector.b.y)-8/scale} width={Math.abs(connector.a.x-connector.b.x)+16/scale} height={Math.abs(connector.a.y-connector.b.y)+16/scale} fill="transparent" />

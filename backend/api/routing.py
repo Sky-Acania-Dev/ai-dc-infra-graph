@@ -89,7 +89,7 @@ def delete_layout(layout_uid: str, user: AuthUser = Depends(current_user)):
 @router.get('/layouts/{layout_uid}/graph', response_model=RoutingGraph)
 def get_graph(layout_uid: str, user: AuthUser = Depends(current_user)):
     with routing_session() as session:
-        return derive_graph(config.snapshot(session, layout_uid))
+        return derive_graph(config.resolved_layout(session, layout_uid))
 
 
 @router.get('/layouts/{layout_uid}/placement-sources')
@@ -109,6 +109,8 @@ def junction_preview(layout_uid: str, node_id: str, actual_groups: bool = False,
         node = next((n for n in graph.nodes if n.id == node_id), None)
         if node is None:
             raise config.RoutingNotFound('Routing junction node was not found.')
+        if node.passage_band_uid is None:
+            raise config.RoutingConfigurationError('This rack tray junction has no passage junction section.')
         result = saved_junction(data, data['geometry'], node, graph)
         if actual_groups:
             from backend.services.routing_junction_cache import junction_review
@@ -132,6 +134,8 @@ def draft_junction_preview(layout_uid: str, request: JunctionOrderRequest, user:
         data=config.resolved_layout(session,layout_uid);graph=derive_graph(data)
         node=next((n for n in graph.nodes if n.id==request.node_id),None)
         if node is None:raise config.RoutingNotFound('Junction node was not found.')
+        if node.passage_band_uid is None:
+            raise config.RoutingConfigurationError('This rack tray junction has no passage junction section.')
         result=saved_junction(data,data['geometry'],node,graph)
         review=junction_review(session,layout_uid,data)
         result=actual_junction(result,review,node,longitudinal_direction=data['layout'].get('longitudinal_direction'))
@@ -162,7 +166,7 @@ def put_section_order(layout_uid: str, request: SectionOrderRequest, user: AuthU
 @router.get('/layouts/{layout_uid}/junctions')
 def junction_statistics(layout_uid: str, user: AuthUser = Depends(current_user)):
     with routing_session() as session:
-        graph = derive_graph(config.snapshot(session, layout_uid))
+        graph = derive_graph(config.resolved_layout(session, layout_uid))
         return [n.model_dump() for n in graph.nodes]
 
 

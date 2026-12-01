@@ -1,7 +1,6 @@
-import {routeStrokeLines} from "./RouteStroke";
-import type {CableClass,Tier} from "./types";
+import {routeStrokeLines, type RouteStrokeProps} from "./RouteStroke";
 
-export type OverviewStroke={a:{x:number;y:number};b:{x:number;y:number};tier?:Tier;cableClasses:CableClass[];selected:boolean;muted:boolean};
+export type OverviewStroke = Omit<RouteStrokeProps, "scale"> & {muted: boolean};
 /** Independent M/L subpaths preserve real gaps; grouping never joins unrelated pathways. */
 export function overviewPaths(strokes:OverviewStroke[],scale:number) {
   const paths=new Map<string,ReturnType<typeof routeStrokeLines>[number]&{muted:boolean;parts:string[]}>();

@@ -5,8 +5,8 @@ import { useSchematicView } from "./useSchematicView";
 import { formatInches } from "./dimensions";
 import { CabinetLayer, type CabinetInteraction } from "./CabinetLayer";
 import { placeRoutingCabinets } from "./cabinetPlacement";
+import { tierDash } from "./TierStroke";
 
-const DASH: Record<Tier, string | undefined> = { 1: undefined, 2: "8 5", 3: "9 4 2 4" };
 type Props = {
   data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; selection: Selection; preview: RoutePreview | null;
   start: string | null; routeMode: boolean; onSelect: (s: Selection) => void; onNode: (node: GraphNode) => void;
@@ -28,7 +28,7 @@ export function RoutingSchematic({ data, graph, tiers, selection, preview, start
     selected: new Set(selection?.kind === "cabinet" ? [selection.uid] : []),
     onSelect: cabinet => onSelect({ kind: "cabinet", uid: cabinet.cabinet_uid }),
   };
-  const selectedCabinet = tiles.find(tile => inventoryInteraction.selected.has(tile.cabinet.cabinet_uid));
+  const selectedCabinet = tiles.find(tile => !tile.vacatedRackId && inventoryInteraction.selected.has(tile.cabinet.cabinet_uid));
   const nodes = useMemo(() => new Map(graph.nodes.map(n => [n.id, n])), [graph]);
   const pathEdges = useMemo(() => new Set(preview?.edges.map(e => e.id)), [preview]);
   const pathNodes = useMemo(() => new Set(preview?.nodes.map(n => n.id)), [preview]);
@@ -50,12 +50,13 @@ export function RoutingSchematic({ data, graph, tiers, selection, preview, start
         const first = Math.max(0, selectedCabinet.x - data.layout.row_pair_module_in);
         v.focusSection(first, Math.min(g.hall_length_in, first + 3 * data.layout.row_pair_module_in));
       }}>Focus selected cabinet</button>
-      <span>Drag blank space to pan · Scroll to zoom · {routeMode ? "Select graph nodes for route preview" : "Select infrastructure for details"}</span>
+      <span>Drag to pan · Scroll or pinch to zoom · {routeMode ? "Select graph nodes for route preview" : "Select infrastructure for details"}</span>
     </div>
     <svg ref={v.svgRef} className="routing-svg" viewBox={`${v.view.x} ${v.view.y} ${v.view.w} ${v.view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={orientation === "cabinet-map" ? "Combined cabinet and pathway map: south left, north right, sections top to bottom" : "Proportional hall schematic: X longitudinal, Y north to south"}
       onPointerDown={v.pointerDown} onPointerMove={v.pointerMove} onPointerUp={v.pointerUp} onPointerCancel={v.pointerUp}
+      onLostPointerCapture={v.lostPointerCapture} onClickCapture={v.clickCapture}
       onWheel={event => { event.preventDefault(); v.zoom(event.deltaY < 0 ? 0.85 : 1.18, v.point(event.clientX, event.clientY)); }}
-      onClick={() => { if (!v.suppressClick.current) onSelect(null); v.suppressClick.current = false; }}>
+      onClick={() => onSelect(null)}>
       <defs>
         <pattern id="routing-hot-hatch" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M0 0L20 20M-5 15L5 25M15-5L25 5" stroke="var(--routing-hot)" opacity="0.25" strokeWidth="3" /></pattern>
         <pattern id="routing-gap-hatch" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M0 28L28 0" stroke="var(--routing-gap)" opacity="0.25" strokeWidth="3" /></pattern>
@@ -83,7 +84,7 @@ export function RoutingSchematic({ data, graph, tiers, selection, preview, start
           const opacity = preview && !highlight ? 0.16 : 1;
           return <g key={edge.id} data-selectable="true" className={`routing-tier-${a.tier}`} opacity={opacity} onClick={event => { event.stopPropagation(); onSelect({ kind: "edge", uid: edge.id }); }}>
               <line x1={a.x_in + shift} y1={a.y_in + shift} x2={b.x_in + shift} y2={b.y_in + shift} stroke="transparent" strokeWidth={14} vectorEffect="non-scaling-stroke" />
-              <line x1={a.x_in + shift} y1={a.y_in + shift} x2={b.x_in + shift} y2={b.y_in + shift} className={`routing-edge ${highlight || isSelected ? "selected" : ""}`} strokeWidth={highlight || isSelected ? 4 : 1.8} strokeDasharray={DASH[a.tier]} vectorEffect="non-scaling-stroke" pointerEvents="none" />
+              <line x1={a.x_in + shift} y1={a.y_in + shift} x2={b.x_in + shift} y2={b.y_in + shift} className={`routing-edge ${highlight || isSelected ? "selected" : ""}`} strokeWidth={highlight || isSelected ? 4 : 1.8} strokeLinecap="round" strokeDasharray={tierDash(a.tier, highlight || isSelected ? 4 : 1.8)} vectorEffect="non-scaling-stroke" pointerEvents="none" />
             <title>{`${edge.edge_type} · Tier ${a.tier} · ${formatInches(edge.planar_length_in)}`}</title>
           </g>;
         })}
@@ -92,7 +93,7 @@ export function RoutingSchematic({ data, graph, tiers, selection, preview, start
           return <circle key={node.id} data-selectable="true" role="button" tabIndex={0} aria-label={`Select node ${node.id}`} cx={node.x_in + shift} cy={node.y_in + shift} r={(isStart || selected("node", node.id) ? 5 : routeMode ? 3.5 : 2) / v.scale}
             className={`routing-node routing-tier-${node.tier} ${isStart || pathNodes.has(node.id) || selected("node", node.id) ? "selected" : ""}`} opacity={preview && !pathNodes.has(node.id) ? 0.16 : 1} vectorEffect="non-scaling-stroke"
             onClick={event => { event.stopPropagation(); onNode(node); }} onKeyDown={event => { if (event.key === "Enter") onNode(node); }}>
-            <title>{`${node.passage_code} · Tier ${node.tier} · station ${formatInches(node.station_in)}${node.cross_route_uid ? ` · ${node.label ?? node.cross_route_kind}` : ""}`}</title>
+            <title>{`${node.passage_code ?? node.label} · Tier ${node.tier} · station ${formatInches(node.station_in)}${node.passage_code && node.cross_route_uid ? ` · ${node.label ?? node.cross_route_kind}` : ""}`}</title>
           </circle>;
         })}
       </g>

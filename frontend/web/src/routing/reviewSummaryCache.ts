@@ -15,7 +15,7 @@ export function validSummary(entry:Entry|undefined,key:string,signature:string,n
 }
 // Compare the complete resolved geometry/configuration, including cabinet ordering and tiers.
 export async function layoutSignature(data:ResolvedLayout) {
-  const serialized=JSON.stringify(data);
+  const serialized=JSON.stringify(["spine-core-schematics-v2",data]);
   if (!globalThis.crypto?.subtle) return serialized;
   const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(serialized));
   return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,"0")).join("");

@@ -1,7 +1,9 @@
 import type { ResolvedLayout, RoutingCabinet } from "./types";
+import { fdpRackPositions } from "../fdpRackPositions.ts";
 
 export type CabinetTile = {
   cabinet: RoutingCabinet; rowUid: string; slot: number; enabled: boolean; x: number; y: number; width: number; height: number;
+  vacatedRackId?: string;
 };
 
 // Cabinet slots are display subdivisions of a row field, not measured cabinet widths.
@@ -20,17 +22,20 @@ export function placeRoutingCabinets(data: ResolvedLayout): CabinetTile[] {
     const count = data.layout.cabinets_per_row;
     // Without an authoritative ordering, retain the row context rather than invent rack positions.
     if (!direction || row.cabinet_number_start === null || row.cabinet_number_end === null) continue;
-    for (const cabinet of cabinets) {
+    const positionByUid = new Map(cabinets.map(c => [c.cabinet_uid, c]));
+    for (const positioned of fdpRackPositions(cabinets)) {
+      const cabinet = positionByUid.get(positioned.cabinet_uid)!;
       const number = Number(cabinet.cabinet_id);
-      if (!/^\d+$/.test(cabinet.cabinet_id) || cabinet.source_col === null) continue;
-      const numericOffset = number - Number(first.cabinet_id);
-      if (cabinet.source_col - first.source_col! !== numericOffset * direction) continue;
-      const slot = direction > 0 ? number - row.cabinet_number_start : row.cabinet_number_end - number;
+      if (!/^\d+$/.test(cabinet.cabinet_id) || cabinet.source_col === null || positioned.source_col === null) continue;
+      if (cabinet.source_col - first.source_col! !== (number - Number(first.cabinet_id)) * direction) continue;
+      const anchorNumber = Number(first.cabinet_id) + (positioned.source_col - first.source_col!) * direction;
+      const slot = direction > 0 ? anchorNumber - row.cabinet_number_start : row.cabinet_number_end - anchorNumber;
       if (slot < 0 || slot >= count) continue;
       // High Y appears at the left in cabinet-map orientation (south left, north right).
       const low = field.end_in - Math.floor((slot + 1) * field.width_in / count);
       const high = field.end_in - Math.floor(slot * field.width_in / count);
-      tiles.push({ cabinet, rowUid: row.uid, slot, enabled: row.enabled, x: row.start_in, y: low, width: row.end_in - row.start_in, height: high - low });
+      tiles.push({ cabinet, vacatedRackId: positioned.vacatedRackId, rowUid: row.uid, slot, enabled: row.enabled,
+        x: row.start_in, y: low, width: row.end_in - row.start_in, height: high - low });
     }
   }
   return tiles;

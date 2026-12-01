@@ -5,11 +5,13 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from backend.main import app
+from backend.persistence.postgresql.models import Cable
 from backend.persistence.postgresql import routing_models as db
 from backend.schemas.routing import SegmentAnnotationInput
 from backend.schemas.routing_bundle_contents import BundleContentsInput
 from backend.schemas.routing_section_order import SectionOrderRequest
 from backend.services import routing_configuration as config
+from backend.services.routing_cables import FDP_MEGA_TRUNK_TYPE
 from backend.services.routing_content_units import resolve_unit
 from backend.services.routing_graph import derive_graph
 from backend.services.routing_junction_geometry import saved_junction
@@ -65,10 +67,34 @@ class SectionOrderTests(unittest.TestCase):
         with self.assertRaises(config.RoutingConfigurationError):self.preview([override,override])
         with self.assertRaises(config.RoutingConfigurationError):self.preview([override.model_copy(update={'section_end':'SPAN'})])
 
+    def test_mega_trunks_have_individual_bottom_layer_cells_at_both_junction_ends(self):
+        for uid in ('c1', 'c2'):
+            self.session.get(Cable, uid).cable_type = FDP_MEGA_TRUNK_TYPE
+        self.session.flush()
+        group = self.review['groups'][0]
+        _, info, _ = resolve_unit(self.session, config.get_layout(self.session, self.uid),
+            dict(kind='RACK_PAIR', source_cabinet_uid='cab1', destination_cabinet_uid='cab11', cable_type=FDP_MEGA_TRUNK_TYPE))
+        group.update(uid=info['review_group_uid'], cable_type=FDP_MEGA_TRUNK_TYPE, cable_class='FDP_MEGA_TRUNK')
+        self.original = actual_junction(saved_junction(self.data, self.data['geometry'], self.node, self.graph), self.review, self.node)
+        result = self.preview()
+        for end in ('WEST', 'SOUTH'):
+            units = result['sections'][end]['units']
+            self.assertEqual([(u['cable_uids'], u['layer'], u['position'], u['slot_width'], u['slot_height'])
+                for u in units if u['cable_class'] == 'FDP_MEGA_TRUNK'], [(['c1'], 1, 1, 1, 1), (['c2'], 1, 2, 1, 1)])
+            self.assertTrue(all(u['layer'] > 1 for u in units if u['cable_class'] != 'FDP_MEGA_TRUNK'))
+            self.assertEqual(result['sections'][end]['status'], 'DEFAULT')
+        movements = [m for m in result['movements'] if m['cable_class'] == 'FDP_MEGA_TRUNK']
+        self.assertEqual([m['cable_count'] for m in movements], [1, 1])
+        self.assertTrue(all(m['from_port']['occupation']['layer'] == m['to_port']['occupation']['layer'] == 1 for m in movements))
+        self.assertEqual(self.session.query(db.RoutingBundleContents).count(), 0)
+
     def test_save_endpoint_is_versioned_and_other_end_keeps_its_default(self):
         section=self.preview()['sections']['WEST'];end=section['section_end'];request=self.request(section,True)
+        request=BundleContentsInput.model_validate({**request.model_dump(),'pair_grid':{'pairs_across':2,'inner':{'columns':1,'layers':1}}})
         saved=save_section_order(self.session,self.data,self.review,section['span'],end,request)
         self.assertEqual(saved['status'],'CONFIGURED')
+        self.assertEqual(saved['pair_grid']['pairs_across'],2)
+        self.assertEqual(self.preview()['sections']['WEST']['pair_grid'],saved['pair_grid'])
         placement=self.session.get(db.RoutingBundlePlacement,saved['bundle_placement_uid'])
         self.assertTrue(placement.is_section_container);self.assertIsNone(placement.occupied_width_in)
         self.assertEqual(self.session.query(db.RoutingManualCableRoute).count(),0)
@@ -88,6 +114,21 @@ class SectionOrderTests(unittest.TestCase):
         self.assertEqual(sum(m['cable_count'] for m in routed),2)
         self.assertEqual(changed['statistics']['unresolved_movement_count'],1)
         self.assertIsNone(changed['statistics']['cable_intersection_point_count'])
+
+    def test_section_saves_distinct_rules_by_cable_type(self):
+        section = self.preview()['sections']['WEST']
+        recipe = {'cable_types': [
+            {'cable_type': 'MPO12-SMF', 'rules': {'pairs_across': 1, 'pair_order': 'DESTINATION'}},
+            {'cable_type': 'LC-TO-LC SMF', 'rules': {'pairs_across': 4, 'inner': {'columns': 1}}},
+        ]}
+        request = BundleContentsInput.model_validate({**self.request(section).model_dump(), 'pair_grid': recipe})
+        saved = save_section_order(self.session, self.data, self.review, section['span'], section['section_end'], request)
+        result = {entry['cable_type']: entry['rules'] for entry in saved['pair_grid']['cable_types']}
+        self.assertEqual(result['MPO12-SMF']['pair_order'], 'DESTINATION')
+        self.assertEqual(result['LC-TO-LC SMF']['pairs_across'], 4)
+        self.assertEqual(self.preview()['sections']['WEST']['pair_grid'], saved['pair_grid'])
+        self.assertEqual([(u['unit_uid'], u['position'], u['layer']) for u in saved['units']],
+                         [(u['unit_uid'], u['position'], u['layer']) for u in section['units']])
 
     def test_actual_section_api_permissions_and_preview_never_write(self):
         section=self.preview()['sections']['WEST'];payload=SectionOrderRequest(span=section['span'],section_end=section['section_end'],contents=self.request(section)).model_dump()

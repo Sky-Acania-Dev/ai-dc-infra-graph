@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { updateCable, type UpdateCablePayload } from "../api";
 import type { CabinetCableDetail, CableDetailResponse, CableProgressPhase, CableProgressPhaseDefinition, OperationResponse, TopologyEnums } from "../types";
 import { useI18n } from "../i18n";
+import { FdpRackLabels } from "../FdpRackLabels";
 import type { SelectionGesture, SelectionMode } from "../App";
 import { ViewerScaleSlider } from "./ViewerScaleSlider";
 
@@ -121,6 +122,28 @@ export function CableDetailOverlay({
   const [tableScale, setTableScale] = useState<CableTableScale>("m");
   const [changeFilters, setChangeFilters] = useState<Record<ChangeStatus, boolean>>({ green: true, yellow: true, cyan: true, red: true, replaced: true });
   const debouncedFilterText = useDebouncedValue(filterText, 500);
+  const fdpRackLabels = useContext(FdpRackLabels);
+  const formatPortLabel = useMemo(() => {
+    const logicalPorts = new Map<string, string>();
+    for (const cable of cableDetail?.cables ?? []) {
+      if (cable.a_cabinet_uid && cable.a_port_name) {
+        const rack = fdpRackLabels.get(cable.a_cabinet_uid);
+        if (rack) logicalPorts.set(cable.a_port_uid, rack + " · " + cable.a_port_name);
+      }
+      if (cable.z_cabinet_uid && cable.z_port_name) {
+        const rack = fdpRackLabels.get(cable.z_cabinet_uid);
+        if (rack) logicalPorts.set(cable.z_port_uid, rack + " · " + cable.z_port_name);
+      }
+    }
+    return (uid: string) => {
+      const logicalLabel = logicalPorts.get(uid);
+      if (logicalLabel) return logicalLabel;
+      if (!fdpRackLabels.size) return uid;
+      const [hall, rack, ...port] = uid.split(":");
+      const label = fdpRackLabels.get(hall + ":" + rack);
+      return label ? label + " · " + (port[0] === "0" ? port.slice(1) : port).join(":") : uid;
+    };
+  }, [cableDetail, fdpRackLabels]);
   const serverTotalRows =
     cableDetail && "total_cables" in cableDetail && typeof cableDetail.total_cables === "number" ? cableDetail.total_cables : null;
   const serverLimit =
@@ -144,11 +167,11 @@ export function CableDetailOverlay({
     for (const column of COLUMNS) {
       const text = (debouncedFilterText[column.key] ?? "").trim().toLowerCase();
       values[column.key] = (uniqueValues[column.key] ?? []).filter((value) =>
-        displayValue(value, column.key, formatCableStatus, formatConstructionPhase).toLowerCase().includes(text),
+        displayValue(value, column.key, formatCableStatus, formatConstructionPhase, formatPortLabel).toLowerCase().includes(text),
       );
     }
     return values;
-  }, [debouncedFilterText, formatCableStatus, formatConstructionPhase, uniqueValues]);
+  }, [debouncedFilterText, formatCableStatus, formatConstructionPhase, formatPortLabel, uniqueValues]);
   const numericRanges = useMemo(() => {
     const ranges: Partial<Record<CableColumnKey, NumericRange>> = {};
     if (!cableDetail) return ranges;
@@ -467,7 +490,7 @@ export function CableDetailOverlay({
                                   onChange={(event) => setColumnFilter(column.key, value, event.target.checked)}
                                   type="checkbox"
                                 />
-                                <span>{displayValue(value, column.key, formatCableStatus, formatConstructionPhase)}</span>
+                                <span>{displayValue(value, column.key, formatCableStatus, formatConstructionPhase, formatPortLabel)}</span>
                               </label>
                             );
                           })}
@@ -522,6 +545,7 @@ export function CableDetailOverlay({
                       formatCableProgressStep,
                       formatCableStatus,
                       formatConstructionPhase,
+                      formatPortLabel,
                       onCableUpdated,
                       expectedVersion,
                       topologyEnums,
@@ -674,10 +698,12 @@ function displayValue(
   columnKey: CableColumnKey,
   formatCableStatus: (status: string) => string,
   formatConstructionPhase: (phase: string) => string,
+  formatPortLabel: (uid: string) => string,
 ) {
   if (value === "(blank)") return value;
   if (columnKey === "status") return formatCableStatus(value);
   if (columnKey === "construction_phase") return formatConstructionPhase(value);
+  if (columnKey === "a_port_uid" || columnKey === "z_port_uid") return formatPortLabel(value);
   return value;
 }
 
@@ -713,6 +739,7 @@ function renderCableCell({
   formatCableProgressStep,
   formatCableStatus,
   formatConstructionPhase,
+  formatPortLabel,
   onCableUpdated,
   expectedVersion,
   topologyEnums,
@@ -724,6 +751,7 @@ function renderCableCell({
   formatCableProgressStep: (step: string) => string;
   formatCableStatus: (status: string) => string;
   formatConstructionPhase: (phase: string) => string;
+  formatPortLabel: (uid: string) => string;
   onCableUpdated: (response: OperationResponse) => void;
   expectedVersion: number | null;
   topologyEnums: TopologyEnums | null;
@@ -780,7 +808,7 @@ function renderCableCell({
     });
   }
 
-  return columnValue(cable, columnKey);
+  return displayValue(columnValue(cable, columnKey), columnKey, formatCableStatus, formatConstructionPhase, formatPortLabel);
 }
 
 function ChangeDot({ status }: { status: ChangeStatus }) {

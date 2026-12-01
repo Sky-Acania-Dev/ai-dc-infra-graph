@@ -5,6 +5,7 @@ occupation/turn suggestions are schematic; nothing is persisted by this module.
 """
 from copy import deepcopy
 
+from backend.services.routing_cables import LC_CABLE_CLASSES
 from backend.services.routing_junction_geometry import DIRECTIONS, resolve_movement
 from backend.services.routing_junction_intersections import intersection_statistics
 
@@ -49,7 +50,7 @@ def actual_junction(result, review, node, *, longitudinal_direction='EAST'):
             if not incoming or not outgoing:
                 continue
             ordinal = len(movements)
-            height = 0 if group['cable_class'] in ('CAT6', 'CROSS_SECTION_CAT6') else 4 if group['cable_class'] in ('LC', 'CROSS_SECTION_LC') else 2
+            height = 0 if group['cable_class'] in ('CAT6', 'CROSS_SECTION_CAT6') else 4 if group['cable_class'] in LC_CABLE_CLASSES else 2
             def port(code):
                 width = area['passage_width_in'] if code in ('WEST', 'EAST') else area['cross_route_width_in']
                 lanes = max(1, min(10, (width-4)//2))

@@ -84,7 +84,11 @@ export function conceptualLayout(data: ResolvedLayout, inventoryTiles: CabinetTi
     const row = rows.get(tile.rowUid);
     return row ? [{ ...tile, x: row.x + tile.slot * (DISPLAY.cabinet + DISPLAY.cabinetGap), y: row.y, width: DISPLAY.cabinet, height: DISPLAY.row }] : [];
   });
-  const projectNode = (node: GraphNode) => ({ x: passageX.get(node.passage_band_uid) ?? 0, y: stationY(node.station_in) });
+  const byCabinet = new Map(cabinets.filter(tile => !tile.vacatedRackId).map(tile => [tile.cabinet.cabinet_uid, tile]));
+  const projectNode = (node: GraphNode) => {
+    const tile = node.cabinet_uid ? byCabinet.get(node.cabinet_uid) : undefined;
+    return { x: tile ? tile.x + (tile.width - 2) / 2 : passageX.get(node.passage_band_uid ?? "") ?? 0, y: stationY(node.station_in) };
+  };
   return { width: x + DISPLAY.margin, height: y, sections, gaps, rows, hotAisles, passages, passageX, cabinets, stationY, projectNode };
 }
 export type ConceptualLayout = ReturnType<typeof conceptualLayout>;

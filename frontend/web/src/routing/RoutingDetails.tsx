@@ -11,13 +11,13 @@ type Props = { data: ResolvedLayout; graph: RoutingGraph; selection: Selection; 
 export function RoutingDetails({ data, graph, selection, onSelect, canManage, busy, mutate }: Props) {
   const crossName = (uid: string) => routingCrossName(data, uid);
   const field = (name: string, value: unknown) => <div key={name}><dt>{name}</dt><dd>{String(value ?? "—")}</dd></div>;
-  if (!selection) return <details className="routing-guide"><summary>Inspect a pathway</summary><p>Select a passage, cold-side route, cabinet row, graph node, edge, or opening.</p><p>Tier 1 is solid, Tier 2 dashed, Tier 3 dash-dot.</p></details>;
+  if (!selection) return <details className="routing-guide"><summary>Inspect a pathway</summary><p>Select a passage, cold-side route, cabinet row, graph node, edge, or opening.</p><p>Tier 1 is solid, Tier 2 dashed, Tier 3 dotted.</p></details>;
   if (selection.kind === "cabinet") {
     const cabinet = data.cabinets?.find(c => c.cabinet_uid === selection.uid);
     const row = data.geometry.cabinet_rows.find(r => r.existing_cabinet_uids.includes(selection.uid));
     if (!cabinet || !row) return null;
     const route = data.cross_routes.find(r => r.cabinet_row_uid === row.uid);
-    return <div><h3>Cabinet {cabinet.cabinet_id}</h3><dl>{field("Data hall", cabinet.data_hall_id)}{field("Category", cabinet.category)}{field("Group", cabinet.cabinet_group)}{field("Cabinet row", rowName(data, row.uid))}{field("Pair position", row.position_in_pair)}{field("Section", data.sections.find(s => s.uid === row.section_uid)?.name)}</dl>
+    return <div><h3>Cabinet {cabinet.rack_tag ? `${cabinet.rack_tag} · ${cabinet.cabinet_id}` : cabinet.cabinet_id}</h3><dl>{field("Data hall", cabinet.data_hall_id)}{field("Category", cabinet.category)}{field("Group", cabinet.cabinet_group)}{field("Cabinet row", rowName(data, row.uid))}{field("Pair position", row.position_in_pair)}{field("Section", data.sections.find(s => s.uid === row.section_uid)?.name)}</dl>
       <button onClick={() => onSelect({ kind: "row", uid: row.uid })}>Inspect cabinet row</button>
       {route && <button onClick={() => onSelect({ kind: "cross", uid: route.uid })}>Inspect cold-side route</button>}
     </div>;
@@ -56,15 +56,16 @@ export function RoutingDetails({ data, graph, selection, onSelect, canManage, bu
   if (selection.kind === "node") {
     const node = graph.nodes.find(n => n.id === selection.uid);
     if (!node) return null;
+    if (node.node_type === "RACK_TRAY_JUNCTION") return <div><h3>{node.label} tray junction</h3><p>Tier {node.tier} · {formatInches(node.station_in)}</p></div>;
     return <JunctionInspector data={data} graph={graph} node={node} canManage={canManage} busy={busy} mutate={mutate}/>;
   }
   const edge = graph.edges.find(e => e.id === selection.uid);
   if (!edge) return null;
   const a = graph.nodes.find(n => n.id === edge.source_node_id)!, b = graph.nodes.find(n => n.id === edge.target_node_id)!;
-  return <div><h3>{edge.edge_type} edge</h3><dl>
+  return <div><h3>{edge.edge_type === "RACK_TRAY" ? edge.label : `${edge.edge_type} edge`}</h3><dl>
     {field("Tier", edge.tier ? `Tier ${edge.tier}` : `Tier ${edge.lower_tier} ↕ Tier ${edge.upper_tier}`)}{field("Pathway type", edge.pathway_type)}
     {edge.cross_route_uid && <>{field("Cross route", crossName(edge.cross_route_uid))}{field("Kind", edge.cross_route_kind)}</>}
-    {edge.edge_type === "CROSS_ROUTE" ? <>{field("From passage", a.passage_code)}{field("To passage", b.passage_code)}</> : <>{field("Passage", edge.passage_code)}{field("From station", formatInches(a.station_in))}{field("To station", formatInches(b.station_in))}</>}
+    {edge.edge_type === "CROSS_ROUTE" || edge.edge_type === "RACK_TRAY" ? <>{field("From", a.passage_code ?? a.label)}{field("To", b.passage_code ?? b.label)}</> : <>{field("Passage", edge.passage_code)}{field("From station", formatInches(a.station_in))}{field("To station", formatInches(b.station_in))}</>}
     {field("Planar pathway length", formatInches(edge.planar_length_in))}
     {field("Usable", edge.usable ? "Yes" : "No — manually marked unusable")}
     {field("Pathway width", edge.width_in == null ? "Not separately measured" : formatInches(edge.width_in))}

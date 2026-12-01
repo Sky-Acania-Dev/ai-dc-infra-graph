@@ -4,15 +4,20 @@ from collections import Counter
 from sqlalchemy import select, union
 from sqlalchemy.orm import aliased
 
+from backend.core.enums import FDP_MEGA_TRUNK_TYPE
 from backend.persistence.postgresql import models as db
 from backend.persistence.postgresql.routing_models import RoutingBundlePlacement
 from backend.services.routing_configuration import RoutingNotFound, get_layout, record
 from backend.services.routing_sections import resolve_source
 
+LC_CABLE_CLASSES = ('LC', 'CROSS_SECTION_LC', 'LC_TRUNK_T2_T1_RO')
+
 
 def inventory_cable_class(cable_type):
     value = cable_type.upper()
-    return 'CAT6' if value.startswith('CAT6') else 'LC' if value.startswith('LC-') or value == 'LC' else 'MPO' if value.startswith(('MPO', 'MTP')) else None
+    if value == FDP_MEGA_TRUNK_TYPE.upper():
+        return 'FDP_MEGA_TRUNK'
+    return 'CAT6' if value.startswith('CAT6') else 'LC' if value.startswith(('LC-', 'LC ')) or value == 'LC' else 'MPO' if value.startswith(('MPO', 'MTP')) else None
 
 
 def placement_cables(session, layout_uid, placement_uid):

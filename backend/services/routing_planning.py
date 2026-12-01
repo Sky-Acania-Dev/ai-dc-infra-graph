@@ -20,14 +20,23 @@ def cabinet_review_attachments(data, cabinets):
             continue
         first, last = entries[0], entries[-1]
         direction = 1 if last['source_col'] > first['source_col'] else -1
+        by_number = {entry['cabinet_id']: entry for entry in entries}
+        anchors, covered = {}, set()
+        for entry in entries:
+            anchor = by_number.get(entry.get('fdp_nearest_rack_id')) if entry.get('rack_tag') else None
+            if (anchor and anchor is not entry and anchor.get('category') == 'N/A' and anchor['cabinet_uid'] not in covered
+                    and anchor['source_col'] - first['source_col'] == (int(anchor['cabinet_id']) - int(first['cabinet_id'])) * direction):
+                anchors[entry['cabinet_uid']] = int(anchor['cabinet_id'])
+                covered.add(anchor['cabinet_uid'])
         field, count = fields[row['row_field_band_uid']], data['layout']['cabinets_per_row']
         for c in entries:
-            if c['cabinet_uid'] not in wanted:
+            if c['cabinet_uid'] not in wanted or c['cabinet_uid'] in covered:
                 continue
             number = int(c['cabinet_id'])
             if c['source_col'] - first['source_col'] != (number - int(first['cabinet_id'])) * direction:
                 continue
-            slot = number - row['cabinet_number_start'] if direction > 0 else row['cabinet_number_end'] - number
+            anchor_number = anchors.get(c['cabinet_uid'], number)
+            slot = anchor_number - row['cabinet_number_start'] if direction > 0 else row['cabinet_number_end'] - anchor_number
             if not 0 <= slot < count:
                 continue
             low = field['end_in'] - (slot + 1) * field['width_in'] // count
@@ -47,7 +56,7 @@ class ReviewPlanner:
         for node in graph.nodes:
             point = node.x_in, node.y_in, node.tier
             self.nodes[point] = dict(node_id=node.id, x_in=node.x_in, y_in=node.y_in, tier=node.tier,
-                passage_band_uid=node.passage_band_uid, passage_code=node.passage_code, cabinet_uid=None)
+                passage_band_uid=node.passage_band_uid, passage_code=node.passage_code, cabinet_uid=node.cabinet_uid)
             self.adjacency[point] = []
         for edge in graph.edges:
             if not edge.usable:
@@ -55,16 +64,20 @@ class ReviewPlanner:
             source, target = graph_nodes[edge.source_node_id], graph_nodes[edge.target_node_id]
             a, b = (source.x_in, source.y_in, source.tier), (target.x_in, target.y_in, target.tier)
             passage = source.passage_band_uid if edge.edge_type in ('PASSAGE', 'VERTICAL') else None
+            cross_passages = edge.cross_route_passage_band_uids or (source.passage_band_uid, target.passage_band_uid)
             if edge.edge_type == 'PASSAGE':
                 sid = f'guide:passage:{passage}:{source.x_in}:{target.x_in}'
             elif edge.edge_type == 'CROSS_ROUTE':
-                sid = f'guide:cross:{edge.cross_route_uid}:{source.passage_band_uid}:{target.passage_band_uid}'
+                sid = f'guide:cross:{edge.cross_route_uid}:{cross_passages[0]}:{cross_passages[1]}'
+            elif edge.edge_type == 'RACK_TRAY':
+                sid = edge.rack_tray_uid
             else:
                 sid = f'vertical:{edge.vertical_transition_uid}'
             span = dict(id=sid, passage_band_uid=passage, cross_route_uid=edge.cross_route_uid,
                 start_station_in=source.x_in if passage else None, end_station_in=target.x_in if passage else None,
-                from_passage_band_uid=source.passage_band_uid if edge.edge_type == 'CROSS_ROUTE' else None,
-                to_passage_band_uid=target.passage_band_uid if edge.edge_type == 'CROSS_ROUTE' else None,
+                from_passage_band_uid=cross_passages[0] if edge.edge_type == 'CROSS_ROUTE' else None,
+                to_passage_band_uid=cross_passages[1] if edge.edge_type == 'CROSS_ROUTE' else None,
+                rack_tray_uid=edge.rack_tray_uid,
                 label=edge.label or next((v['label'] or f"Opening {v['uid']}" for v in data['vertical_transitions'] if v['uid'] == edge.vertical_transition_uid), 'Tier opening'), usable=True)
             self.span_by_id[sid] = span
             points = {a, b}

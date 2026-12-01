@@ -5,10 +5,13 @@ import {resolve} from "node:path";
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {build} from "esbuild";
+import { pinchSchematicView, schematicViewport } from "../src/routing/schematicViewport.ts";
+import { sectionRackPairs } from "../src/routing/sectionRackPairs.ts";
+import { rulesForCableType, sectionCableTypes } from "../src/routing/sectionCableTypes.ts";
 
 const require = createRequire(import.meta.url);
-async function component(file, name, withI18n = false) {
-  const path = resolve(`src/routing/${file}.tsx`);
+async function component(file, name, withI18n = false, extension = "tsx") {
+  const path = resolve(`src/routing/${file}.${extension}`);
   const entry = withI18n ? {stdin: {contents: `import React from 'react'; import {${name} as Component} from ${JSON.stringify(path)}; import {I18nProvider} from ${JSON.stringify(resolve('src/i18n.tsx'))}; export function ${name}(props) {return React.createElement(I18nProvider, null, React.createElement(Component, props));}`, loader: "tsx", resolveDir: resolve(".")}} : {entryPoints: [path]};
   const result = await build({...entry, bundle: true, platform: "node", format: "cjs", packages: "external", write: false, logLevel: "silent", define: {"import.meta.env": "{}"}});
   const compiled = {exports: {}};
@@ -25,12 +28,16 @@ const CableReviewPanel = await component("CableReviewPanel", "CableReviewPanel")
 const CableReviewLayer = await component("CableReviewLayer", "CableReviewLayer");
 const OverviewStrokes = await component("OverviewStrokes", "OverviewStrokes");
 const CabinetConnectionsPanel = await component("../components/CabinetConnectionsPanel", "CabinetConnectionsPanel", true);
+const CabinetDetailsPanel = await component("../components/CabinetDetailsPanel", "CabinetDetailsPanel", true);
+const CabinetGraphics = await component("../components/CabinetGraphics", "CabinetGraphics");
+const CabinetLayer = await component("CabinetLayer", "CabinetLayer");
 const ManualBatchPanel = await component("ManualRouteBatchPanel", "ManualRouteBatchPanel");
 const ManualLayer = await component("ManualRouteLayer", "ManualRouteLayer");
 const RackPairCards = await component("RackPairRouteCards", "RackPairRouteCards");
 const ConceptualGraph = await component("ConceptualGraph", "ConceptualGraph");
 const PathwayInspector = await component("PathwayInspector", "PathwayInspector");
 const ConceptualRoutingMap = await component("ConceptualRoutingMap", "ConceptualRoutingMap");
+const useSchematicView = await component("useSchematicView", "useSchematicView", false, "ts");
 const RoutingOverview = await component("RoutingOverview", "RoutingOverview");
 const routingOverviewCounts = await component("RoutingOverview", "routingOverviewCounts");
 const DataHallSectionTabs = await component("../components/DataHallSectionTabs", "DataHallSectionTabs");
@@ -40,13 +47,271 @@ const JunctionPlan = await component("JunctionPlan", "JunctionPlan");
 const JunctionPortSections = await component("JunctionPlan", "JunctionPortSections");
 const movementOrder = await component("JunctionPlan", "movementOrder");
 const CableUnitOrderEditor = await component("CableUnitOrderEditor", "CableUnitOrderEditor");
+const PairGridCallout = await component("PairGridCallout", "PairGridCallout");
+const RackPairSectionDetail = await component("RackPairSection", "RackPairSectionDetail");
+const CableTypeSectionDetail = await component("CableTypeSectionDetail", "CableTypeSectionDetail");
+const SpineCoreSectionProfile = await component("SpineCoreSectionProfile", "SpineCoreSectionProfile");
 
-test("actual ordering editor exposes rack flip, selected unit controls and an empty grid",()=>{
-  const value={version:'v',status:'DEFAULT',grid_columns:12,grid_rows:8,units:[{kind:'RACK_PAIR',unit_uid:'group-a',resolved_label:'801 ↔ 811 · MPO × 16',cable_count:16,source_rack_position:1,destination_rack_position:10,layer:1,position:1,slot_width:1,slot_height:1}],reference:{column_1_direction:'NORTH',column_1_is_inner:true},errors:[]};
+test("routing map transfers a rack press to pan and suppresses only the drag's pointer click", () => {
+  for (const pointerType of ["mouse", "touch"]) {
+    let view;
+    function Harness() {
+      view = useSchematicView(1200, 800, "cabinet-map");
+      return null;
+    }
+    renderToStaticMarkup(React.createElement(Harness));
+    const captures = [];
+    const svg = {setPointerCapture: id => captures.push(["map", id])};
+    const rack = {closest: () => rack, setPointerCapture: id => captures.push(["rack", id])};
+    const press = {currentTarget: svg, target: rack, pointerId: 1, pointerType,
+      isPrimary: true, button: 0, clientX: 20, clientY: 20};
+    let blocked = 0;
+    const click = {detail: 1, preventDefault: () => blocked++, stopPropagation: () => blocked++};
+
+    view.pointerDown(press);
+    view.pointerMove({...press, clientX: 22});
+    view.pointerUp(press);
+    view.clickCapture(click);
+    assert.deepEqual(captures, [["rack", 1]], "A click or tap stays on the rack");
+    assert.equal(blocked, 0);
+
+    view.pointerDown(press);
+    view.pointerMove({...press, pointerId: 2, clientX: 80});
+    assert.deepEqual(captures, [["rack", 1], ["rack", 1]], "Other fingers cannot move the map");
+    view.pointerMove({...press, clientX: 26});
+    view.lostPointerCapture(press);
+    view.pointerUp({...press, target: svg});
+    assert.deepEqual(captures.at(-1), ["map", 1]);
+    view.clickCapture({...click, detail: 0});
+    assert.equal(blocked, 0, "Keyboard selection remains available");
+    view.clickCapture(click);
+    assert.equal(blocked, 2, "The drag does not select a rack or clear the previous selection");
+
+    view.pointerDown(press);
+    view.pointerUp(press);
+    view.clickCapture(click);
+    assert.equal(blocked, 2, "The next tap or click still selects");
+  }
+});
+
+test("pinching uses two touches that started on the map and preserves one-finger pan on release", () => {
+  let view;
+  function Harness() {
+    view = useSchematicView(1200, 800, "cabinet-map");
+    return null;
+  }
+  renderToStaticMarkup(React.createElement(Harness));
+  const captured = [];
+  let pinchMoves = 0;
+  const svg = {setPointerCapture: id => captured.push(["map", id]), getBoundingClientRect: () => {
+    pinchMoves++;
+    return {left:0,top:0,width:400,height:600};
+  }};
+  const rack = {setPointerCapture: id => captured.push(["rack", id])};
+  const first = {currentTarget:svg,target:rack,pointerId:1,pointerType:"touch",
+    isPrimary:true,button:0,clientX:20,clientY:20};
+  const second = {...first,pointerId:2,isPrimary:false,clientX:80};
+  const move = (pointer, dx) => view.pointerMove({...pointer,clientX:pointer.clientX + dx});
+
+  view.pointerDown(second);
+  move(second, 12);
+  assert.deepEqual(captured, [], "A touch that started outside cannot start map zoom");
+
+  view.pointerDown(first);
+  move(second, 12);
+  assert.equal(pinchMoves, 0, "An untracked touch cannot zoom the map");
+  view.pointerDown(second);
+  view.lostPointerCapture(first);
+  move(second, 12);
+  assert.deepEqual(captured, [["rack",1],["map",1],["map",2]]);
+  assert.equal(pinchMoves, 1);
+
+  view.pointerUp({...first,target:svg});
+  view.lostPointerCapture({...first,target:svg});
+  move(second, 15);
+  assert.equal(pinchMoves, 1, "The remaining touch pans instead of zooming");
+  view.pointerUp({...second,target:svg});
+  let clicksBlocked = 0;
+  const click = {detail:1,preventDefault() {},stopPropagation:() => clicksBlocked++};
+  view.clickCapture(click);
+  view.clickCapture(click);
+  assert.equal(clicksBlocked, 2);
+  view.pointerDown(first);
+  view.pointerUp(first);
+  view.clickCapture(click);
+  assert.equal(clicksBlocked, 2, "A new tap can select a rack");
+});
+
+test("pinch zoom keeps the midpoint anchored across SVG letterboxing and zoom limits", () => {
+  const view = { x:-100,y:20,w:1000,h:2000 };
+  const frame = { left:30,top:80,width:400,height:600 };
+  const from = { x:200,y:330 }, to = { x:260,y:290 };
+  function mapPoint(box, finger) {
+    const { scale, viewport } = schematicViewport(box, frame.width, frame.height);
+    return {x:viewport.x + (finger.x - frame.left) / scale,y:viewport.y + (finger.y - frame.top) / scale};
+  }
+  const anchor = mapPoint(view, from);
+  for (const [factor, expected] of [[0.5,500],[0.01,200],[1.5,1500],[9,3000]]) {
+    const zoomed = pinchSchematicView(view, frame, from, to, factor, 3000);
+    assert.equal(zoomed.w, expected);
+    assert.equal(zoomed.h, expected * 2);
+    const point = mapPoint(zoomed, to);
+    assert.ok(Math.abs(point.x - anchor.x) < 1e-9);
+    assert.ok(Math.abs(point.y - anchor.y) < 1e-9);
+  }
+});
+
+test("rack-pair callout exposes both rule levels and blocks applying an incomplete grid", () => {
+  const units = Array.from({length:5}, (_, i) => ({kind:"CABLE_LIST",unit_uid:`u${i}`,cable_uids:[`c${i}`],resolved_label:`Bundle ${i+1}`,
+    layer:1,position:i+1,slot_width:1,slot_height:1,rack_pair:{source_cabinet_uid:"a",destination_cabinet_uid:"z",label:"001 ↔ 002"}}));
+  const props={units,columns:6,rows:4,reference:{column_1_is_inner:true,column_1_direction:"NORTH"},canManage:true,reversed:false};
+  const recipe={version:1,inner:{columns:2,layers:2},pairs_across:1,max_block_rows:null,pair_order:"RACK_PAIR",bundle_order:"TYPE",overrides:[]};
+  const overflow=renderToStaticMarkup(React.createElement(PairGridCallout,{...props,recipe}));
+  assert.match(overflow,/Bundles within each pair/);
+  assert.match(overflow,/Rack pairs within the groove/);
+  assert.match(overflow,/4 placed · 1 unplaced/);
+  assert.match(overflow,/<button type="button" disabled="">Apply to section draft<\/button>/);
+  const fits=renderToStaticMarkup(React.createElement(PairGridCallout,{...props,recipe:{...recipe,inner:{columns:2,layers:4}}}));
+  assert.match(fits,/5 placed · 0 unplaced/);
+  assert.match(fits,/<button type="button">Apply to section draft<\/button>/);
+});
+
+test("FDP map tiles display rack identity above type and put the position in details", (context) => {
+  const cabinet = { cabinet_uid: "DH1-1:883", cabinet_id: "883", rack_tag: "FDP-A1", data_hall_id: "DH1-1",
+    category: "FDP", cabinet_group: "", lifecycle_status: "not_installed", max_rack_unit: 48 };
+  const emptySlot = { ...cabinet, cabinet_uid: "DH1-1:881", cabinet_id: "881", rack_tag: null, category: "N/A" };
+  const placeholder = { ...emptySlot, cabinet_uid: "DH1-1:882", cabinet_id: "882" };
+  const positions = [{ cabinet, x: 0, y: 0 }, { cabinet: emptySlot, x: 48, y: 0 },
+    { cabinet: placeholder, x: 96, y: 0, vacatedRackId: "883" }];
+  const graphics = {
+    positions, settings: { cellWidth: 48, cellHeight: 30, cabinetIdFontSize: 12, cabinetTypeFontSize: 8 },
+    progressDisplay: "text", selectedCabinetUids: new Set(), connectedCabinetUids: new Set(),
+    addedCabinetUids: new Set(), removedCabinetUids: new Set(), lostConnectedCabinetUids: new Set(),
+    connectedCabinetCounts: new Map(), addedConnectedCabinetCounts: new Map(), reducedConnectedCabinetCounts: new Map(),
+    changeOrderStats: new Map(),
+  };
+  const html = renderToStaticMarkup(React.createElement(CabinetGraphics, graphics));
+  assert.match(html, /class="cabinet-id"[^>]*>FDP-A1<\/text><text class="cabinet-type"[^>]*>FDP<\/text>/);
+  assert.match(html, /class="cabinet-id"[^>]*>881<\/text><text class="cabinet-type"[^>]*>N\/A<\/text>/);
+  assert.match(html, /aria-label="Rack 883 · N\/A" role="img"/);
+  assert.match(html, /class="cabinet-id"[^>]*>883<\/text><text class="cabinet-type"[^>]*>N\/A<\/text>/);
+  assert.doesNotMatch(html, /Select cabinet 882/);
+  const progress = renderToStaticMarkup(React.createElement(CabinetGraphics, { ...graphics, progressDisplay: "termination" }));
+  assert.match(progress, /class="cabinet-id"[^>]*>883<\/text><text class="cabinet-type"[^>]*>N\/A<\/text>/);
+
+  const routingHtml = renderToStaticMarkup(React.createElement(CabinetLayer, {
+    tiles: positions.map(position => ({ ...position, width: 48, height: 30, enabled: true })),
+    scale: 1, horizontal: true, interaction: { selected: new Set() },
+  }));
+  assert.match(routingHtml, />881<\/text>/);
+  assert.match(routingHtml, />883 N\/A<\/text>/);
+
+  const previousWindow = globalThis.window;
+  globalThis.window = { localStorage: { getItem: () => "en" }, matchMedia: () => ({ matches: false }) };
+  context.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const detailHtml = renderToStaticMarkup(React.createElement(CabinetDetailsPanel, {
+    detail: { cabinet, devices: [], stats: { devices: 0, ports: 0, cables: 0, cable_termination_percent: 0, cable_dress_percent: 0 } },
+    selectedCabinetUids: [cabinet.cabinet_uid], selectedDeviceUids: [], connectedDeviceUids: new Set(),
+    changeOrderStatsByCabinet: new Map(), lifecycleStatuses: [],
+  }));
+  assert.match(detailHtml, /<h1>FDP-A1<\/h1>/);
+  assert.match(detailHtml, /<dt>Rack number<\/dt><dd>883<\/dd>/);
+});
+
+const rackPair = { source_cabinet_uid:"DH1-1:801", destination_cabinet_uid:"DH1-1:811", label:"801 ↔ 811" };
+const sectionUnits = [
+  {kind:"RACK_PAIR",unit_uid:"group-a",resolved_label:"801 ↔ 811 · MPO × 16",cable_count:16,cable_class:"MPO",
+    source_rack_position:1,destination_rack_position:10,layer:1,position:1,slot_width:2,slot_height:1,rack_pair:rackPair},
+  {kind:"RACK_PAIR",unit_uid:"group-b",resolved_label:"801 ↔ 811 · LC × 3",cable_count:3,cable_class:"LC",
+    layer:2,position:2,slot_width:1,slot_height:1,rack_pair:rackPair},
+];
+
+test("actual ordering overview exposes one rack-pair box, Excel-style axes, and an empty grid",()=>{
+  const value={version:'v',status:'DEFAULT',grid_columns:12,grid_rows:8,units:sectionUnits,reference:{column_1_direction:'NORTH',column_1_is_inner:true},errors:[]};
   const html=renderToStaticMarkup(React.createElement(CableUnitOrderEditor,{value,canManage:true,onSave:async()=>{}}));
-  assert.match(html,/Flip source rack position order/);assert.match(html,/bundle-local ordering grid/);assert.match(html,/801.*811/);assert.match(html,/Save this end/);
+  assert.match(html,/Flip source rack position order/);
+  assert.match(html,/bundle-local ordering grid/);
+  assert.equal((html.match(/aria-label="Inspect rack pair 801 ↔ 811"/g)??[]).length, 1);
+  assert.match(html,/class="rack-pair-envelope"/);
+  assert.match(html,/Columns A, B, C/);
+  assert.doesNotMatch(html,/Selected bundle position|role="dialog"|Inspect bundle .*MPO/);
+  assert.match(html,/Save this end/);
   const viewer=renderToStaticMarkup(React.createElement(CableUnitOrderEditor,{value:{...value,units:[]},canManage:false,onSave:async()=>{}}));
   assert.match(viewer,/Empty section/);assert.doesNotMatch(viewer,/Save this end/);
+});
+
+test("rack-pair callout shows bundle rectangles with type and actual cell keys", () => {
+  const [group] = sectionRackPairs(sectionUnits, 12, 8);
+  const drawing = { columns:12, rows:8, reversed:true, mode:"GRID" };
+  const html = renderToStaticMarkup(React.createElement(RackPairSectionDetail, {group,drawing,selected:"group-b"}));
+  assert.match(html,/role="dialog".*Rack pair 801 ↔ 811/);
+  assert.match(html,/2 bundles · 19 cables/);
+  assert.match(html,/Inspect bundle 801 ↔ 811 · LC × 3" aria-pressed="true"/);
+  assert.match(html,/Cable type legend/);
+  assert.match(html,/16 cables · A1 · 2 × 1 cells/);
+  assert.match(html,/3 cables · B2 · 1 × 1 cells/);
+  assert.ok(html.indexOf(">B</text>") < html.indexOf(">A</text>"));
+});
+
+test("topology overview opens by cable type and even a singleton type shows a rack-pair sub-box with rules", () => {
+  const [mpo, lc] = sectionUnits.map(unit => ({ ...unit, cable_type: unit.cable_class }));
+  const units = [mpo, lc];
+  const value = {version:"v", status:"DEFAULT", grid_columns:12, grid_rows:8, units,
+    reference:{column_1_direction:"NORTH", column_1_is_inner:true}, errors:[]};
+  const html = renderToStaticMarkup(React.createElement(CableUnitOrderEditor, {value,canManage:true,groupByCableType:true}));
+  assert.match(html, /Section grouped by cable type/);
+  assert.equal((html.match(/Inspect cable type LC/g) ?? []).length, 1);
+  assert.equal((html.match(/Inspect cable type MPO/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /Inspect rack pair|Open rack-pair grids/);
+  const group = sectionCableTypes(units, 12, 8).find(group => group.cableType === "LC");
+  const pairs = sectionRackPairs(group.units, 12, 8);
+  const drawing = {columns:12, rows:8, reversed:false, mode:"GRID"};
+  const detail = renderToStaticMarkup(React.createElement(CableTypeSectionDetail, {
+    group,pairs,drawing,rules:{...rulesForCableType(null,null),pairs_across:2},customized:true,selected:null,
+  }));
+  assert.match(detail, /1 rack pair · 3 cables/);
+  assert.match(detail, /Inspect rack pair 801 ↔ 811/);
+  assert.match(detail, /Arrangement rules/);
+  assert.match(detail, /Type-specific rules · 2 rack pairs across/);
+  assert.doesNotMatch(detail, /MPO|Inspect bundle/);
+  const selected = renderToStaticMarkup(React.createElement(CableTypeSectionDetail, {
+    group,pairs,drawing,rules:rulesForCableType(null,null),activePair:pairs[0],selected:"group-b",
+  }));
+  assert.match(selected, /Inspect bundle 801 ↔ 811 · LC × 3" aria-pressed="true"/);
+  const interleaved = renderToStaticMarkup(React.createElement(CableUnitOrderEditor, {
+    value: { ...value, units:[mpo,lc,{...mpo,unit_uid:"other-mpo",position:4,layer:2,slot_width:1}] },
+    canManage:false, groupByCableType:true,
+  }));
+  assert.match(interleaved, /Cable type groups.*MPO · 2 bundles.*Show interleaved cell positions/);
+});
+
+test("scoped rule preview blocks a box that collides with other cable types", () => {
+  const [mpo, lc] = sectionUnits;
+  const props = {units:[lc],columns:2,rows:1,reference:{column_1_is_inner:true,column_1_direction:"NORTH"},canManage:true,reversed:false,
+    scope:{label:"LC",fixed:[mpo],previous:null}};
+  const blocked = renderToStaticMarkup(React.createElement(PairGridCallout,props));
+  assert.match(blocked, /LC arrangement rules/);
+  assert.match(blocked, /No contiguous box fits/);
+  assert.match(blocked, /<button type="button" disabled="">Apply to section draft<\/button>/);
+  const free = renderToStaticMarkup(React.createElement(PairGridCallout,{...props,columns:3}));
+  assert.match(free, /Section origin C1/);
+  assert.match(free, /<button type="button">Apply to section draft<\/button>/);
+});
+
+test("Spine-to-Core profile keeps LC above and Cat6 below while reversing the sides", () => {
+  const profile = {passage:"SOUTH",tray:"UPPER",outer_family:"A",inner_family:"B",routed_spine_core_count:128,
+    routed_by_family:{A:128},lc_count:4,cat6_count:3};
+  const html = renderToStaticMarkup(React.createElement(SpineCoreSectionProfile, {profile,reversed:true}));
+  assert.match(html, /LC · 4 cables.*S-C ROCE · 128 cables.*Outer · A.*Inner · B.*Cat6 · 3 cables/);
+  assert.match(html, /Inner space reserved for B/);
+  const lower = renderToStaticMarkup(React.createElement(SpineCoreSectionProfile, {
+    profile:{...profile,tray:"LOWER",routed_spine_core_count:0,routed_by_family:{}},reversed:false,
+  }));
+  assert.match(lower, /Lower tray design profile/);
+  assert.match(lower, /S-C ROCE · drawn, route unresolved/);
 });
 
 function junctionExample() {
@@ -133,11 +398,12 @@ test("route section tabs keep filtered counts through navigation, including acti
 test("overview counts include local inventory, split special colors once, and distinguish manual assignments", () => {
   const group=(cable_class,count,route_source='DEFAULT',route={})=>({cable_class,count,route_source,route});
   const review={label:'All five sections',inventory_cable_count:182,routed_cable_count:23,unrouted_cable_count:13,same_cabinet_count:146,
-    cable_types:{LC:100,CAT6a:50,'MPO12-SMF':30,RJ12:2},
-    groups:[group('LC',10),group('CROSS_SECTION_LC',5),group('MPO_TRUNK_T2_T1_RO',6),group('LC',2,'MANUAL'),group('MPO',1,'MANUAL',null)],
+    cable_types:{LC:96,'LC UPC Duplex SMF(OS2)':4,CAT6a:50,'MPO12-SMF':30,RJ12:2},
+    groups:[group('LC',10),group('CROSS_SECTION_LC',5),group('LC_TRUNK_T2_T1_RO',4,'DEFAULT',null),group('MPO_TRUNK_T2_T1_RO',6),group('LC',2,'MANUAL'),group('MPO',1,'MANUAL',null)],
     loads:[{cable_count:999999}],notes:'Policy details'};
   const totals=routingOverviewCounts(review);
-  assert.equal(totals.colors.LC,95); assert.equal(totals.colors.CROSS_SECTION_LC,5);
+  assert.equal(totals.colors.LC,91); assert.equal(totals.colors.CROSS_SECTION_LC,5);
+  assert.equal(totals.colors.LC_TRUNK_T2_T1_RO,4);
   assert.equal(totals.colors.MPO,24); assert.equal(totals.colors.MPO_TRUNK_T2_T1_RO,6);
   assert.equal(Object.values(totals.colors).reduce((a,b)=>a+b,totals.other),182);
   assert.deepEqual([totals.defaultRoutes,totals.defaultCables,totals.manualRoutes,totals.manualCables,totals.invalidManualRoutes],[3,21,2,3,1]);
@@ -145,7 +411,8 @@ test("overview counts include local inventory, split special colors once, and di
   assert.match(html,/Routed cables/); assert.match(html,/Unrouted cables/);
   assert.match(html,/Default routes/); assert.match(html,/Manual routes/); assert.match(html,/1 invalid/);
   assert.match(html,/<details class="routing-overview-description"><summary>Description<\/summary>/);
-  assert.match(html,/<span><i[^>]*><\/i>LC<\/span><b>95<\/b><\/button><\/li>/);
+  assert.match(html,/<span><i[^>]*><\/i>LC<\/span><b>91<\/b><\/button><\/li>/);
+  assert.match(html,/<span><i[^>]*><\/i>LC trunk T2-T1-RO<\/span><b>4<\/b>/);
   assert.match(html,/All inventory cables/);
   assert.doesNotMatch(html,/Confirmed routes|NaN|undefined/);
   const selected=renderToStaticMarkup(React.createElement(RoutingOverview,{review,filter:'MANUAL',onFilterChange:()=>{}}));
@@ -155,9 +422,10 @@ test("overview counts include local inventory, split special colors once, and di
   assert.match(selected,/Manual routes selected/); assert.match(selected,/Clear filter/);
   const busy=renderToStaticMarkup(React.createElement(RoutingOverview,{review,disabled:true}));
   assert.equal((busy.match(/class="routing-overview-stat" aria-pressed="false" disabled=""/g)??[]).length,4);
-  const legend=renderToStaticMarkup(React.createElement(RoutingOverview,{review,cableTypeFilter:'LC'}));
+  const legend=renderToStaticMarkup(React.createElement(RoutingOverview,{review,cableTypeFilter:['LC','MPO']}));
   assert.match(legend,/class="routing-legend-filter" aria-pressed="true"><span><i[^>]*><\/i>LC/);
-  assert.equal((legend.match(/class="routing-legend-filter" aria-pressed="true"/g)??[]).length,1);
+  assert.match(legend,/class="routing-legend-filter" aria-pressed="true"><span><i[^>]*><\/i>MPO/);
+  assert.equal((legend.match(/class="routing-legend-filter" aria-pressed="true"/g)??[]).length,2);
   assert.match(legend,/Show all cable types/);
 });
 
@@ -171,6 +439,47 @@ test("zoomed-out strokes continue shrinking below the former minimum, including 
   assert.deepEqual(full.map(line=>line.cableClass),['LC','MPO','CAT6']);
 });
 
+test("a single FDP mega trunk renders at full width and has a separate inventory count", () => {
+  const cableClasses = ["FDP_MEGA_TRUNK", "LC"];
+  for (const scale of [1, .08]) {
+    const lanes = routeStrokeLines({a:{x:0,y:0},b:{x:100,y:0},tier:1,scale,cableClasses,
+      cableCounts:new Map(cableClasses.map(kind => [kind, 1]))});
+    assert.deepEqual(lanes.map(lane => lane.width), [5 * scale, 2.5 * scale]);
+  }
+  const counts = routingOverviewCounts({cable_types:{"FDP mega trunk":24},groups:[]});
+  assert.equal(counts.colors.FDP_MEGA_TRUNK, 24);
+  assert.equal(counts.other, 0);
+});
+
+test("map widths use each visible cable class count at the 128-cable cutoff", () => {
+  const p = x => ({x_in:x,y_in:382,tier:1,passage_band_uid:"central",cabinet_uid:null});
+  const group = (uid, cable_class, count) => ({uid,cable_class,count,
+    source_cabinet_uid:"a",destination_cabinet_uid:"b",route:{points:[p(0),p(120)]}});
+  const groups = [group("lc1","LC",64), group("lc2","LC",63),
+    group("mpo1","MPO",64), group("mpo2","MPO",64), group("cat6","CAT6",129)];
+  const tile = {cabinet:{cabinet_uid:"a"},rowUid:"row",x:20,y:10,width:30,height:20};
+  const segment = {id:"shared",source:p(0),target:p(120),tier:1,edge_type:"PASSAGE",
+    group_uids:groups.map(g=>g.uid),cable_classes:["LC","MPO","CAT6"],cable_count:384};
+  const props = {data:{geometry:{bands:[],cabinet_rows:[{uid:"row",position_in_pair:"A"}]},cabinets:[tile.cabinet]},
+    view:{cabinets:[tile],passageX:new Map([["central",10]]),stationY:x=>x},
+    review:{groups,loads:[segment]},selectedGroupUid:null,onAttachment:()=>{}};
+  const widths = (html, kind) => [...html.matchAll(/<(?:line|path) [^>]+>/g)]
+    .filter(([tag]) => tag.includes(`data-cable-class="${kind}"`))
+    .map(([tag]) => Number(tag.match(/stroke-width="([^"]+)"/)[1]));
+
+  for (const scale of [1,.08]) {
+    const render = selectionGroupUids => renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,selectionGroupUids}));
+    const all = render(null);
+    const expectedStrokes = scale === 1 ? 2 : 1; // Detail draws the pathway and cabinet connector separately.
+    assert.deepEqual(widths(all,"LC"), Array(expectedStrokes).fill(2.5 * scale));
+    assert.deepEqual(widths(all,"MPO"), Array(expectedStrokes).fill(5 * scale));
+    assert.deepEqual(widths(all,"CAT6"), Array(expectedStrokes).fill(5 * scale));
+    const filtered = render(new Set(["mpo1"]));
+    assert.deepEqual(widths(filtered,"MPO"), Array(expectedStrokes).fill(2.5 * scale));
+    assert.deepEqual(widths(filtered,"LC"), []);
+  }
+});
+
 test("legend filtering removes other colors on shared routes and keeps map and cable cards consistent", () => {
   const p=x=>({x_in:x,y_in:382,tier:1,passage_band_uid:'central',cabinet_uid:null});
   const base={source_cabinet_uid:'a',destination_cabinet_uid:'b',source_cabinet_id:'801',destination_cabinet_id:'811',start_tier:1,end_tier:1,count:2,cable_uids:[],route_source:'DEFAULT'};
@@ -180,17 +489,20 @@ test("legend filtering removes other colors on shared routes and keeps map and c
   const review={groups,cables:[],loads:[load('shared',['lc','mpo'],['LC','MPO'],0),load('lc-rest',['lc'],['LC'],120),load('excluded',['cat6'],['CAT6'],240)]};
   const props={data:{geometry:{bands:[],cabinet_rows:[]}},view:{cabinets:[],passageX:new Map([['central',10]]),stationY:x=>x},review,selectedGroupUid:null,onAttachment:()=>{}};
   for(const scale of [1,.08]) {
-    const html=renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,cableTypeFilter:'LC'}));
-    assert.match(html,/data-cable-class="LC"/); assert.doesNotMatch(html,/data-cable-class="MPO"|data-cable-class="CAT6"/);
+    const html=renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,cableTypeFilter:['LC','MPO']}));
+    assert.match(html,/data-cable-class="LC"/); assert.match(html,/data-cable-class="MPO"/);
+    assert.doesNotMatch(html,/data-cable-class="CAT6"/);
     assert.doesNotMatch(html,/#ffcc66|data-route-muted=/,'Legend filters do not highlight every remaining segment or draw excluded cables');
     const status=renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,summaryFilter:'ROUTED'}));
     assert.doesNotMatch(status,/#ffcc66/,'Summary-wide filtering must not add thousands of selection halos');
-    const focused=renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,cableTypeFilter:'LC',focusedPairKey:JSON.stringify(['a','b'])}));
+    const focused=renderToStaticMarkup(React.createElement(CableReviewLayer,{...props,scale,cableTypeFilter:['LC'],focusedPairKey:JSON.stringify(['a','b'])}));
     assert.match(focused,/#ffcc66/,'An explicit rack-pair selection still has a route highlight');
   }
-  const panel=renderToStaticMarkup(React.createElement(CableReviewPanel,{review,groups,cableTypeFilter:'LC',focusedPairKey:JSON.stringify(['a','b']),onViewCables:()=>{}}));
-  assert.match(panel,/View LC cable details/); assert.doesNotMatch(panel,/View MPO cable details|View CAT6 cable details/);
-  assert.match(panel,/Show all cable types/); assert.match(panel,/2 mapped cables/);
+  const panel=renderToStaticMarkup(React.createElement(CableReviewPanel,{review,groups,cableTypeFilter:['LC','MPO'],focusedPairKey:JSON.stringify(['a','b']),onViewCables:()=>{}}));
+  assert.match(panel,/View LC cable details/); assert.match(panel,/View MPO cable details/);
+  assert.doesNotMatch(panel,/View CAT6 cable details/);
+  assert.match(panel,/<b>LC · MPO<\/b>/);
+  assert.match(panel,/Show all cable types/); assert.match(panel,/4 mapped cables/);
 });
 
 test("summary-filtered rack cards cannot expand to unrelated statuses on the same pair", () => {
@@ -234,9 +546,10 @@ test("pathway user guide is collapsed without hiding geometry", () => {
     bands:[],cabinets:[],cross_routes:[],cabinet_rows:[],sections:[],vertical_transitions:[],
     geometry:{cabinet_rows:[],cross_routes:[],sections:[],gaps:[],bands:[],total_width_in:788,hall_length_in:11544}};
   const html=renderToStaticMarkup(React.createElement(PathwayInspector,{data,graph:{nodes:[],edges:[]},selection:null,segment:null,
-    attachmentUid:null,canManage:false,busy:false,mutate:async()=>true,onSelect:()=>{},onOpenRouting:()=>{},selectedPlacementUid:null,onSelectPlacement:()=>{}}));
+    attachmentUid:null,canManage:false,busy:false,mutate:async()=>true,onSelect:()=>{},selectedPlacementUid:null,onSelectPlacement:()=>{}}));
   assert.match(html,/<details class="routing-guide"><summary>Inspect a pathway<\/summary>/);
   assert.match(html,/<details class="routing-geometry-summary" open="">/);
+  assert.doesNotMatch(html,/Open geometric routing view/);
 });
 
 test("conceptual viewport keeps direct zoom controls and collapses section options instead of a tall toolbar", () => {
@@ -253,6 +566,31 @@ test("conceptual viewport keeps direct zoom controls and collapses section optio
   assert.doesNotMatch(html,/routing-view-footer|Geometric routing map|Review cable groups|NaN|undefined/);
   assert.ok(html.indexOf('actual-cable-review-layer')<html.indexOf('conceptual-graph-targets'));
   assert.ok(html.indexOf('conceptual-graph-targets')<html.indexOf('conceptual-cabinet-foreground'));
+});
+
+test("phone fitting retains actual cables, junction controls and manual targets beyond the requested viewBox", () => {
+  const requested = {x: 0, y: 100, w: 1200, h: 1000};
+  for (const {width, height, x, y} of [{width: 360, height: 600, x: 300, y: -200}, {width: 720, height: 300, x: -300, y: 300}]) {
+    const {scale, viewport} = schematicViewport(requested, width, height);
+    const p = station => ({x_in: station, y_in: x, tier: 1, passage_band_uid: 'central', cabinet_uid: null});
+    const nodes = [y, y + 50].map((station, i) => ({...p(station), id: `n${i}`, station_in: station, passage_code: 'CENTRAL'}));
+    const view = {cabinets: [], passageX: new Map([['central', x]]), stationY: station => station,
+      projectNode: node => ({x: node.y_in, y: node.station_in})};
+    const data = {cabinets: [], geometry: {bands: [], cabinet_rows: []}, vertical_transitions: []};
+    const review = {groups: [], loads: [{id: 'load', source: p(y), target: p(y + 50), tier: 1, edge_type: 'PASSAGE',
+      cable_classes: ['LC'], group_uids: [], cable_count: 4}]};
+    const segment = {id: 'manual-segment', label: 'Visible phone pathway', source: p(y), target: p(y + 50), edge_type: 'PASSAGE'};
+    const render = bounds => renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(CableReviewLayer, {data, view, review, scale, viewport: bounds, selectedGroupUid: null, onAttachment: () => {}}),
+      React.createElement(ConceptualGraph, {data, view, graph: {nodes, edges: []}, scale, viewport: bounds, tiers: new Set([1]), selection: null, onSelect: () => {}}),
+      React.createElement(ManualLayer, {data, view, segments: [segment], preview: null, scale, viewport: bounds, disabled: false, onAppend: () => {}})));
+    assert.doesNotMatch(render(requested), /data-cable-class="LC"|data-junction-hit-target|data-planning-segment-id/);
+    const html = render(viewport);
+    assert.match(html, /data-cable-class="LC"/);
+    assert.equal((html.match(/data-junction-hit-target="true"/g) ?? []).length, 2);
+    assert.match(html, /data-planning-segment-id="manual-segment"/);
+    assert.doesNotMatch(html, /NaN|Infinity/);
+  }
 });
 
 test("physical junction inspection shows every tier instead of one graph node's tier", () => {
@@ -292,6 +630,24 @@ test("conceptual junctions have one click target across three graph tiers", () =
   assert.equal((html.match(/role="button"/g)??[]).length,1);
   assert.match(html,/Tier 1 \/ Tier 2 \/ Tier 3/);
   assert.doesNotMatch(html,/Select node n[123]/);
+});
+
+test("an added rack tray is selectable on the conceptual map only when Tier 1 is visible", () => {
+  const bottom = [10, 110].map((station, i) => ({id:`rack${i}`,tier:1,node_type:"RACK_TRAY_JUNCTION",station_in:station,
+    x_in:station,y_in:360,label:`Rack ${1181 - i}`,vertical_transition_uids:[`jump${i}`]}));
+  const nodes = [...bottom, ...bottom.flatMap(node => [2,3].map(tier => ({...node,id:`${node.id}-${tier}`,tier})))];
+  const edge = {id:"rack-tray:1181:1180",edge_type:"RACK_TRAY",tier:1,label:"Rack 1181–1180 tray",planar_length_in:96,
+    source_node_id:"rack0",target_node_id:"rack1"};
+  const props = {data:{vertical_transitions:[]},graph:{nodes,edges:[edge]},view:{projectNode:node=>({x:70,y:node.station_in})},
+    scale:1,selection:null,onSelect:()=>{}};
+  const visible = renderToStaticMarkup(React.createElement(ConceptualGraph,{...props,tiers:new Set([1,2,3])}));
+  assert.match(visible,/aria-label="Select Rack 1181–1180 tray · Tier 1"/);
+  assert.equal((visible.match(/data-physical-junction=/g) ?? []).length,2);
+  assert.match(visible,/Inspect Rack 1181 jumper/);
+  assert.match(visible,/Rack 1181 jumper · Tier 1 \/ Tier 2 \/ Tier 3/);
+  const upper = renderToStaticMarkup(React.createElement(ConceptualGraph,{...props,tiers:new Set([2])}));
+  assert.match(upper,/Inspect Rack 1181 jumper/);
+  assert.doesNotMatch(upper,/Rack 1181–1180 tray/);
 });
 
 test("compact openings stay outside the junction hit circle and retain separate adjacent-tier targets",()=>{
@@ -347,6 +703,71 @@ test("manual editor shows local next choices and disables incomplete batch saves
   const complete = renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor:{...editor,canSave:true,completed:1,preview:{...editor.preview,complete:true,suggestion:null}},shownGroups:[group],canManage:true}));
   assert.match(complete,/Complete chain/);
   assert.doesNotMatch(complete,/class="manual-save" disabled=""/);
+});
+
+test("shared route editor shows required tiers, local progress, failures and an atomic save gate",()=>{
+  const group={uid:'g',source_cabinet_id:'072',destination_cabinet_id:'885',cable_type:'LC',count:342};
+  const second={...group,uid:'second',destination_cabinet_id:'887'};
+  const required=[{id:'north',label:'North R8–9',segmentIds:['north-T1','north-T2'],tier:1}];
+  const editor={editing:true,mode:'SHARED',active:group,activeUid:'g',groups:[group,second],complete:()=>false,
+    completed:1,canSave:false,draft:{ids:[],startTier:1,endTier:1},preview:null,notes:'',busy:false,error:'',message:'',
+    shared:{required,pending:true,checked:1,results:{},errors:{}}};
+  const pending=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor,canManage:true}));
+  assert.match(pending,/Shared required segments/);assert.match(pending,/Each group gets its own A\* approach and exit/);
+  assert.match(pending,/Required tier for segment 1/);assert.match(pending,/Planning locally · 1 \/ 2 groups checked/);
+  assert.match(pending,/class="manual-save" disabled=""/);assert.doesNotMatch(pending,/Fill remainder with A\*/);
+  const failed=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor:{...editor,shared:{...editor.shared,pending:false,checked:2,errors:{second:'Missing enabled opening'}}},canManage:true}));
+  assert.match(failed,/Some groups need attention/);assert.match(failed,/Missing enabled opening/);
+  assert.match(failed,/class="manual-save" disabled=""/);
+  const ready=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor:{...editor,completed:2,canSave:true,shared:{...editor.shared,pending:false,checked:2}},canManage:true}));
+  assert.match(ready,/2 \/ 2 routes ready through all required segments/);
+  assert.doesNotMatch(ready,/class="manual-save" disabled=""/);
+});
+
+test("left legend filters constrain bulk rack-pair selection and keep hidden cable types out",()=>{
+  const base={source_cabinet_uid:'a',destination_cabinet_uid:'b',source_cabinet_id:'072',destination_cabinet_id:'885',
+    route_source:'DEFAULT',count:10,cable_uids:[],start_tier:1,end_tier:1};
+  const groups=[{...base,uid:'lc',cable_type:'LC UPC Duplex SMF(OS2)',cable_class:'LC_TRUNK_T2_T1_RO'},
+    {...base,uid:'mpo',cable_type:'MPO12-SMF',cable_class:'MPO'},
+    {...base,uid:'lc2',destination_cabinet_uid:'c',destination_cabinet_id:'887',cable_type:'LC UPC Duplex SMF(OS2)',cable_class:'LC_TRUNK_T2_T1_RO'}];
+  const editor={groups:[],selected:[],editing:false,busy:false};
+  const html=renderToStaticMarkup(React.createElement(CableReviewPanel,{review:{groups,cables:[]},groups,
+    editor,canManage:true,onViewCables:()=>{},cableTypeFilter:['LC_TRUNK_T2_T1_RO']}));
+  assert.match(html,/Select filtered groups on this page/);assert.match(html,/Route selected via shared segments/);
+  assert.equal((html.match(/class="route-type-toggle"/g)??[]).length,2);
+  assert.match(html,/Select LC UPC Duplex SMF\(OS2\) route · 072 ↔ 885/);
+  assert.match(html,/Select LC UPC Duplex SMF\(OS2\) route · 072 ↔ 887/);
+  assert.doesNotMatch(html,/Select MPO12-SMF route|View MPO12-SMF cable details/);
+  const union=renderToStaticMarkup(React.createElement(CableReviewPanel,{review:{groups,cables:[]},groups,
+    editor,canManage:true,onViewCables:()=>{},cableTypeFilter:['LC_TRUNK_T2_T1_RO','MPO']}));
+  assert.equal((union.match(/class="route-type-toggle"/g)??[]).length,3);
+});
+
+test("shared map segments remain selectable after a complete preview and show required markers",()=>{
+  const point=x=>({node_id:`p-${x}`,x_in:x,y_in:382,tier:1,passage_band_uid:'central',passage_code:'CENTRAL'});
+  const edge={id:'required',segment_id:'required',label:'Central R3–4',source:point(240),target:point(360),edge_type:'PASSAGE',tier:1};
+  const path={points:[point(240),point(360)],load_ids:['required']};
+  const props={data:{geometry:{bands:[]}},view:{cabinets:[],passageX:new Map([['central',10]]),stationY:x=>x},segments:[edge],
+    preview:{complete:true,prefix:path,suggestion:null,next_chains:[],destination:point(360)},scale:1,onAppend:()=>{},onSegments:()=>{},disabled:false,
+    required:[{id:'required',label:'Central R3–4',segmentIds:['required'],tier:1}],batchPaths:[path]};
+  const html=renderToStaticMarkup(React.createElement(ManualLayer,props));
+  assert.match(html,/aria-label="Require Central R3–4" aria-disabled="false" aria-pressed="true"/);
+  assert.match(html,/click again to remove/);assert.match(html,/Other proposed batch routes/);
+  assert.match(html,/text-anchor="middle"[^>]*>1<\/text>/);
+  const initial=renderToStaticMarkup(React.createElement(ManualLayer,{...props,preview:null,required:[]}));
+  assert.match(initial,/aria-label="Require Central R3–4" aria-disabled="false" aria-pressed="false"/);
+});
+
+test("shared overview click targets do not spill into neighboring short segments or tier openings",()=>{
+  const point=x=>({x_in:x,y_in:382,tier:1,passage_band_uid:'central',passage_code:'CENTRAL'});
+  const edge=(id,a,b)=>({id,segment_id:id,label:id,source:point(a),target:point(b),edge_type:'PASSAGE',tier:1});
+  const opening={id:'hole',label:'Opening',edge_type:'VERTICAL',vertical_transition_uid:'hole',source:point(247),target:{...point(247),tier:2}};
+  const html=renderToStaticMarkup(React.createElement(ManualLayer,{data:{geometry:{bands:[]}},view:{cabinets:[],passageX:new Map([['central',10]]),stationY:x=>x},
+    segments:[edge('before',240,247),edge('after',247,254),opening],preview:null,required:[],scale:1,onAppend:()=>{},onSegments:()=>{},disabled:false}));
+  const rectangles=[...html.matchAll(/<rect[^>]* y="([^"]+)"[^>]* height="([^"]+)"[^>]*fill="transparent"/g)].map(m=>({y:Number(m[1]),height:Number(m[2])}));
+  assert.equal(rectangles.length,2);
+  assert.ok(rectangles[0].y+rectangles[0].height <= rectangles[1].y,'Adjacent short pathway targets must not overlap');
+  assert.doesNotMatch(html,/Require Opening/);
 });
 
 test("manual SVG provides keyboard-accessible connected chain choices", () => {
@@ -424,12 +845,13 @@ test("reverse view mirrors a footprint and cardinal labels, without mirroring te
   assert.doesNotMatch(central, /Inner ·|Outer ·|Inner side not assigned/);
 });
 
-test("selected group opens the enlarged section above the main section and exposes view controls", () => {
+test("selected placement has a centered detail callout and leaves the section view controls in place", () => {
   const html = renderToStaticMarkup(React.createElement(TierSections, {data: {bands: []}, model: {...sectionModel, tiers: [1], records: [], markedClasses: {}, openings: []}, mode: "GRID", reversed: false, selectedPlacementUid: "g", onSelectPlacement: () => {}, onModeChange: () => {}, onReverse: () => {}}));
   assert.match(html, /Reverse section viewing direction/);
   assert.match(html, /Section display mode/);
-  assert.ok(html.indexOf("Enlarged bundle section") < html.indexOf("T1 section"));
-  assert.match(html, /Individual cable positions inside the bundle are not yet recorded/);
+  assert.match(html, /section-map-callout" role="dialog"/);
+  assert.ok(html.indexOf("T1 section") < html.indexOf("Enlarged bundle section"));
+  assert.match(html, /Enlarged G1 footprint/);
 });
 
 
@@ -451,6 +873,30 @@ test("junction bundle filtering does not expand back into other types on the sam
   assert.match(html,/Selected junction bundle · 4 actual cables/);
   assert.match(html,/View LC-TO-LC SMF cable details/);
   assert.doesNotMatch(html,/MPO12-SMF|All cable types for this rack pair/);
+});
+
+test("rack selection scopes the route list and bulk selection to incoming and outgoing cables plus legend filters",()=>{
+  const group=(uid,a,b,type,count,route={method:'ASTAR',planar_length_in:120})=>({uid,source_cabinet_uid:a,destination_cabinet_uid:b,
+    source_cabinet_id:a,destination_cabinet_id:b,cable_class:type,cable_type:type,cable_uids:[],count,
+    route_source:'DEFAULT',start_tier:1,end_tier:1,route});
+  const groups=[group('out','072','885','LC',10),group('in','885','072','CAT6',20),
+    group('second','887','073','LC',5),group('wrong-type','072','889','MPO',128),
+    group('unrelated','074','889','LC',90),group('unrouted','072','888','LC',4,null)];
+  const props={review:{groups,cables:[]},groups,onViewCables:()=>{},selectedCabinetUids:new Set(['072','073']),
+    summaryFilter:'ROUTED',cableTypeFilter:['LC','CAT6'],canManage:true,editor:{groups:[],selected:[],busy:false}};
+  const html=renderToStaticMarkup(React.createElement(CableReviewPanel,props));
+  assert.match(html,/2 selected racks · Routed cables · LC · Cat6/);
+  assert.match(html,/35 mapped cables · 3 rack-pair\/type groups/);
+  assert.match(html,/Clear rack filter/);
+  assert.match(html,/Select LC route · 072 ↔ 885/);assert.match(html,/Select CAT6 route · 072 ↔ 885/);
+  assert.match(html,/Select LC route · 073 ↔ 887/);
+  assert.doesNotMatch(html,/Select MPO route|Focus rack pair 074 ↔ 889|Focus rack pair 072 ↔ 888/);
+  const empty=renderToStaticMarkup(React.createElement(CableReviewPanel,{...props,selectedCabinetUids:new Set(['unused'])}));
+  assert.match(empty,/1 selected rack/);assert.match(empty,/0 mapped cables · 0 rack-pair\/type groups/);
+  assert.match(empty,/No matching actual cable groups/);assert.doesNotMatch(empty,/Focus rack pair/);
+  const cleared=renderToStaticMarkup(React.createElement(CableReviewPanel,{...props,selectedCabinetUids:new Set()}));
+  assert.match(cleared,/125 mapped cables · 4 rack-pair\/type groups/);
+  assert.match(cleared,/Focus rack pair 074 ↔ 889/);assert.doesNotMatch(cleared,/Clear rack filter/);
 });
 
 test("focused rack-pair cards expose type squares and Set/Change actions without the old picker", () => {
@@ -557,13 +1003,30 @@ test("cabinet cards preserve completion, type totals and cable actions after sha
     const html = renderToStaticMarkup(React.createElement(CabinetConnectionsPanel, {detail, selectedCabinetDetails: [], selectedDeviceDetails: [], deviceDetail: null, dataHallCableSummary: null, onViewCables: () => {}}));
     assert.match(html, /LBB01:811/);
     assert.match(html, /1\/4 complete/);
-    assert.match(html, /<span>LC<\/span><b>4<\/b>/);
+    assert.match(html, /<span>LC<\/span><button[^>]*class="cable-type-count"[^>]*aria-label="View LC cables · LBB01:811"[^>]*>4<\/button>/);
     assert.match(html, /class="detail-button"/);
     assert.equal((html.match(/class="connection-item/g) ?? []).length, 2);
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
   }
+});
+
+test("background cable counts are actions for internal, total external and individual halls", () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {localStorage: {getItem: () => "en"}};
+  try {
+    const bucket = (scope, hall, counts) => ({scope, target_data_hall: hall, total_cables: Object.values(counts).reduce((a,b)=>a+b,0),
+      cable_type_counts: counts, status_summary: {completed: 0, total: 0, status_counts: {}}});
+    const html = renderToStaticMarkup(React.createElement(CabinetConnectionsPanel, {detail: null, selectedCabinetDetails: [], selectedDeviceDetails: [], deviceDetail: null,
+      dataHallCableSummary: {data_hall_id: "DH1-1", internal: bucket("internal", null, {LC: 2}),
+        external: [bucket("external", "DH1-2", {LC: 3}), bucket("external", "DH1-3", {CAT6: 4})]},
+      onViewCables: () => {}, onViewDataHallCables: () => {}}));
+    assert.match(html, /aria-label="View LC cables · Inside DH1-1"/);
+    assert.match(html, /aria-label="View LC cables · Total External"/i);
+    assert.match(html, /aria-label="View CAT6 cables · Total External"/i);
+    assert.equal((html.match(/class="cable-type-count"/g) ?? []).length, 3);
+  } finally {globalThis.window = previousWindow;}
 });
 
 test("actual tier strokes defer selection to the shared physical pathway target", () => {
@@ -641,7 +1104,7 @@ test("overview batches thousands of independent bundle strokes without connectin
   const html=renderToStaticMarkup(React.createElement(OverviewStrokes,{strokes,scale:.08}));
   assert.equal((html.match(/<path /g)??[]).length,1);
   assert.equal((html.match(/M/g)??[]).length,2000);
-  assert.match(html,/stroke-dasharray="9 5"/);
+  assert.match(html,/stroke-dasharray="11.6 6.4"/);
   assert.match(html,/vector-effect="non-scaling-stroke"/);
   assert.doesNotMatch(html,/NaN|Infinity|<line /);
 });

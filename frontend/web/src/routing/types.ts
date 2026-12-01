@@ -1,7 +1,7 @@
 export type Tier = 1 | 2 | 3;
 export type CardinalDirection = "NORTH" | "SOUTH" | "EAST" | "WEST";
 export type PathwayType = "LADDER_RACK" | "BASKET_TRAY";
-export type CableClass = "LC" | "CAT6" | "MPO" | "MPO_TRUNK_T2_T1_RO" | "CROSS_SECTION_CAT6" | "CROSS_SECTION_LC";
+export type CableClass = "LC" | "CAT6" | "MPO" | "MPO_TRUNK_T2_T1_RO" | "LC_TRUNK_T2_T1_RO" | "FDP_MEGA_TRUNK" | "CROSS_SECTION_CAT6" | "CROSS_SECTION_LC";
 export type SegmentSpan = {
   passage_band_uid: string | null; cross_route_uid: string | null;
   start_station_in: number | null; end_station_in: number | null;
@@ -37,12 +37,15 @@ export type InventoryCable = {
 };
 export type PlacementCables = { placement_uid: string; label: string; source_available: boolean; cables: InventoryCable[]; summary: Array<{cable_type: string; source_cabinet_id: string | null; destination_cabinet_id: string | null; count: number}> };
 export type ReviewPoint = { node_id: string; x_in: number; y_in: number; tier: Tier; passage_band_uid: string | null; passage_code?: PassageCode; cabinet_uid: string | null };
-export type ReviewPath = { method: "SAME_ROW" | "ASTAR" | "MANUAL"; points: ReviewPoint[]; load_ids: string[]; segment_ids: string[]; planar_length_in: number; vertical_transition_count: number; length_label: "Planar pathway length" };
+export type ReviewPath = { method: "SAME_ROW" | "ASTAR" | "MANUAL" | "SCHEMATIC"; points: ReviewPoint[]; load_ids: string[]; segment_ids: string[]; planar_length_in: number; vertical_transition_count: number; length_label: "Planar pathway length" };
+export type SpineCoreDesign = { family: "A" | "B" | "C" | "D"; passage: "NORTH" | "SOUTH"; passage_tier: Tier | null;
+  zone: "INNER" | "OUTER"; spine_row_tiers: Tier[]; core_row: number; spine_row: number };
 export type ReviewGroup = { uid: string; source_cabinet_uid: string; destination_cabinet_uid: string; source_cabinet_id: string; destination_cabinet_id: string; cable_type: string; cable_class: CableClass | null; cable_uids: string[]; count: number; tier: Tier | null; reason: string | null;
   policy?: string; occupation_hint?: "INNER" | null;
-  route: ReviewPath | null; route_source: "MANUAL" | "DEFAULT"; manual_status: "VALID" | "INVALID" | null; manual_version: string | null; manual_revision: number; manual_notes: string; manual_updated_by: string | null; start_tier: Tier; end_tier: Tier };
+  route: ReviewPath | null; route_source: "MANUAL" | "DEFAULT"; manual_status: "VALID" | "INVALID" | null; manual_version: string | null; manual_revision: number; manual_notes: string; manual_updated_by: string | null;
+  start_tier: Tier | null; end_tier: Tier | null; spine_core_design?: SpineCoreDesign; spine_core_route_saved?: boolean };
 export type PlanningSegment = { id: string; segment_id: string; source: ReviewPoint; target: ReviewPoint; planar_length_in: number; label: string;
-  edge_type: "PASSAGE" | "CROSS_ROUTE" | "VERTICAL"; tier: Tier | null; lower_tier: Tier | null; upper_tier: Tier | null; vertical_transition_uid: string | null; pathway_type: PathwayType | null; width_in: number | null };
+  edge_type: GraphEdge["edge_type"]; tier: Tier | null; lower_tier: Tier | null; upper_tier: Tier | null; vertical_transition_uid: string | null; pathway_type: PathwayType | null; width_in: number | null };
 export type ReviewLoad = Pick<PlanningSegment, "id" | "segment_id" | "source" | "target" | "planar_length_in" | "tier" | "edge_type" | "lower_tier" | "upper_tier"> & { group_uids: string[]; cable_classes: CableClass[]; cable_count: number };
 export type ReviewScope = "pilot" | "hall";
 export type CableReview = { scope?: ReviewScope; build_ms?: number; unmapped_cable_count?: number; unrouted_reasons?: Record<string, number>; policy_counts?: Record<string, number>; label: string; provisional: true; tier: null; algorithm: string; cabinet_uids: string[]; inventory_cable_count: number; same_cabinet_count: number; routed_cable_count: number; unrouted_cable_count: number; cable_types: Record<string, number>; groups: ReviewGroup[]; loads: ReviewLoad[]; cables: InventoryCable[]; notes: string; planning_segments: PlanningSegment[]; topology_revision: string; manual_group_count: number };
@@ -72,9 +75,14 @@ export type VerticalTransition = RecordBase & {
 export type Bounds = { start_in: number; end_in: number; center_in: number };
 export type RoutingCabinet = {
   cabinet_uid: string; cabinet_id: string; data_hall_id: string; category: string; cabinet_group: string;
+  rack_tag?: string | null;
+  fdp_nearest_rack_id?: string | null;
   source_row: number | null; source_col: number | null;
 };
 export type SchematicOrientation = "longitudinal" | "cabinet-map";
+export type RackTray = { uid: string; label: string; tier: 1; elevation_in: number | null; width_in: number | null; planar_length_in: number;
+  source: RackTrayEnd; target: RackTrayEnd };
+type RackTrayEnd = { cabinet_uid: string; cabinet_id: string; cross_route_uid: string; x_in: number; y_in: number };
 export type ResolvedLayout = {
   layout: RoutingLayout; sections: Section[]; bands: Band[]; row_pairs: RowPair[]; cabinet_rows: CabinetRow[];
   cross_routes: CrossRoute[]; cross_route_tiers: CrossRouteTier[]; passage_tiers: PassageTier[];
@@ -87,6 +95,7 @@ export type ResolvedLayout = {
   junction_crossings?: JunctionCrossing[];
   section_occupations: SectionOccupation[];
   cabinets: RoutingCabinet[];
+  rack_trays?: RackTray[];
   geometry: {
     bands: Array<Band & Bounds>; sections: Array<Section & Omit<Bounds, "center_in"> & { data_hall_id: string | null }>;
     gaps: Array<Bounds & { after_section_uid: string; before_section_uid: string }>;
@@ -99,18 +108,19 @@ export type ResolvedLayout = {
   };
 };
 export type GraphNode = {
-  id: string; node_type: "JUNCTION" | "PASSAGE_STATION"; roles: Array<"JUNCTION" | "TIER_OPENING" | "ENDPOINT" | "STATION">; x_in: number; y_in: number;
-  station_in: number; tier: Tier; passage_code: PassageCode; passage_band_uid: string;
+  id: string; node_type: "JUNCTION" | "PASSAGE_STATION" | "RACK_TRAY_JUNCTION"; roles: Array<"JUNCTION" | "TIER_OPENING" | "ENDPOINT" | "STATION">; x_in: number; y_in: number;
+  station_in: number; tier: Tier; passage_code: PassageCode | null; passage_band_uid: string | null; cabinet_uid?: string | null;
   cross_route_uid: string | null; cross_route_kind: string | null; cabinet_row_uid: string | null;
   vertical_transition_uids: string[]; label: string | null;
   cross_route_uids: string[]; cabinet_row_uids: string[]; bundle_connection_uids: string[];
   cable_intersection_point_count?:number|null;bundle_pair_crossing_count?:number|null;intersection_count_status?:"EXACT"|"ESTIMATED"|"UNKNOWN";intersection_count_scope?:string;
 };
 export type GraphEdge = {
-  id: string; edge_type: "CROSS_ROUTE" | "PASSAGE" | "VERTICAL"; source_node_id: string; target_node_id: string;
+  id: string; edge_type: "CROSS_ROUTE" | "PASSAGE" | "VERTICAL" | "RACK_TRAY"; source_node_id: string; target_node_id: string;
   planar_length_in: number; width_in: number | null; tier: Tier | null; lower_tier: Tier | null; upper_tier: Tier | null;
   pathway_type: PathwayType | null; passage_code: PassageCode | null; cross_route_uid: string | null;
   cross_route_kind: string | null; cabinet_row_uid: string | null; vertical_transition_uid: string | null;
+  rack_tray_uid?: string | null; cross_route_passage_band_uids?: [string, string] | null;
   usable: boolean; cable_classes: CableClass[];
   bundle_placement_uids: string[]; cabinet_attachment_uids: string[];
   elevation_in: number | null; label: string | null;

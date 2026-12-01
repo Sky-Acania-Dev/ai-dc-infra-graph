@@ -1,0 +1,30 @@
+import {request, type Deployment} from './api';
+import {type Shared, Field, form, value, split, dateTime, today, EmployeeOptions, AreaOptions, CrewOptions} from './ui';
+
+export function PlanningSettings({ context, employees, crews, run, scope, deployments }: Shared & { deployments: Deployment[] }) {
+  return <div className="wf-grid">{context.can_dispatch && <section className="wf-panel"><h3>Assign a crew or flexible worker</h3><form className="wf-form" onSubmit={event => {
+    const data = form(event); const subject = value(data, 'subject'); void run(() => request(`/workforce/deployments${scope}`, 'POST', {
+      crew_uid: subject.startsWith('crew:') ? subject.slice(5) : null, personnel_uid: subject.startsWith('person:') ? subject.slice(7) : null,
+      work_area_uid: value(data, 'area'), shift_uid: value(data, 'shift') || null, effective_at: new Date(value(data, 'start')).toISOString(),
+      ended_at: value(data, 'end') ? new Date(value(data, 'end')).toISOString() : null, note: value(data, 'note') }));
+  }}><Field label="Crew or worker"><select name="subject" required><option value="">Choose a crew or worker</option>{crews.filter(c => c.active).map(c => <option key={c.uid} value={`crew:${c.uid}`}>Crew · {c.name}</option>)}{employees.filter(e => e.active).map(e => <option key={e.uid} value={`person:${e.uid}`}>Worker · {e.display_name}</option>)}</select></Field>
+    <Field label="Work area"><select required name="area"><AreaOptions context={context} /></select></Field><Field label="Shift"><select name="shift"><option value="">No fixed shift</option>{context.shifts.map(s => <option key={s.uid} value={s.uid}>{s.name} · {s.start_time}–{s.end_time} {s.timezone}</option>)}</select></Field>
+    <Field label="Starts · local time"><input name="start" type="datetime-local" required /></Field><Field label="Ends · optional for permanent assignments"><input name="end" type="datetime-local" /></Field><Field label="Assignment note"><input name="note" /></Field><button>Save assignment</button></form></section>}
+    <section className="wf-panel"><h3>Deployment history</h3>{deployments.map(d => <div className="wf-history-row" key={d.uid}><strong>{crews.find(c => c.uid === d.crew_uid)?.name ?? employees.find(e => e.uid === d.personnel_uid)?.display_name}</strong>
+      <p>{d.work_area_uid} · {context.shifts.find(s => s.uid === d.shift_uid)?.name ?? 'Flexible shift'}</p><small>{dateTime(d.effective_at)} → {dateTime(d.ended_at)}</small><p>{d.note}</p>
+      {context.can_dispatch && new Date(d.effective_at) < new Date() && (!d.ended_at || new Date(d.ended_at) > new Date()) && <button onClick={() => void run(() => request(`/workforce/deployments/${d.uid}/end`, 'POST'))}>End deployment now</button>}</div>)}</section>
+    {context.can_manage_hr && <section className="wf-panel"><h3>Configure shifts</h3><form className="wf-form" onSubmit={event => { const data = form(event); void run(() => request(`/workforce/shifts${scope}`, 'POST', { name: value(data, 'name'), start_time: value(data, 'start'), end_time: value(data, 'end'), timezone: value(data, 'zone') })); }}>
+      <Field label="Name"><input name="name" required /></Field><Field label="Starts"><input name="start" type="time" required /></Field><Field label="Ends · overnight shifts supported"><input name="end" type="time" required /></Field><Field label="IANA timezone"><input name="zone" defaultValue="America/Chicago" required /></Field><button>Add shift</button></form></section>}
+    {context.can_dispatch && <section className="wf-panel"><h3>Verify individual attendance</h3><p>Record observed hours separately from crew output.</p><form className="wf-form" onSubmit={event => { const data = form(event); void run(() => request(`/workforce/attendance${scope}`, 'POST', {
+      personnel_uid: value(data, 'employee'), work_area_uid: value(data, 'area'), work_date: value(data, 'date'), labor_hours: Number(value(data, 'hours')), crew_uid: value(data, 'crew') || null, task_uid: value(data, 'task') || null })); }}>
+      <Field label="Employee"><select required name="employee"><EmployeeOptions employees={employees} /></select></Field><Field label="Work area"><select required name="area"><AreaOptions context={context} /></select></Field>
+      <Field label="Date"><input required name="date" type="date" defaultValue={today()} /></Field><Field label="Observed labor-hours"><input required name="hours" type="number" min="0.001" max="24" step="0.001" /></Field>
+      <Field label="Crew · optional"><select name="crew"><option value="">Individual work</option><CrewOptions crews={crews} /></select></Field><Field label="Work order ID · optional"><input name="task" /></Field><button>Verify hours</button></form></section>}
+    {context.can_manage_hr && <section className="wf-panel"><h3>Task definitions</h3><p>Stable IDs describe work types. Combine functional responsibilities with commas.</p>
+      {context.definitions.map(d => <p key={d.uid}><code>{d.uid}</code> · {d.name} · {d.responsibilities.join(' + ')} · {d.unit}{d.active ? '' : ' · inactive'}</p>)}
+      <form className="wf-form" onSubmit={event => { const data = form(event); const uid = value(data, 'uid'); void run(() => request(`/workforce/task-definitions/${uid}`, 'PUT', { uid, name: value(data, 'name'), unit: value(data, 'unit'), responsibilities: split(data.get('responsibilities')), required_skills: split(data.get('skills')), active: data.has('active') })); }}>
+        <Field label="Stable ID · existing ID updates its definition"><input name="uid" pattern="[a-z][a-z0-9_]{0,79}" placeholder="patching_rack_dressing" required /></Field><Field label="Name"><input name="name" required /></Field>
+        <Field label="Responsibilities"><input name="responsibilities" placeholder="patching, rack_dressing" required /></Field><Field label="Output unit"><input name="unit" defaultValue="items" required /></Field><Field label="Required skills"><input name="skills" /></Field><label><input type="checkbox" name="active" defaultChecked /> Active</label><button>Save definition</button></form></section>}
+  </div>;
+}
+

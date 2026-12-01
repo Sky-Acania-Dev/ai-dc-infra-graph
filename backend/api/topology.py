@@ -8,16 +8,17 @@ from uuid import uuid4
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import aliased
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from backend.api.auth import AuthUser, current_user, require_editor, require_manager
 from backend.core.config import DEFAULT_BUILDING_ID, DEFAULT_PROJECT_UID, use_postgresql_topology_storage
 from backend.core.enums import (
+    FDP_MEGA_TRUNK_TYPE,
     CableProgressPhaseType,
     CableProgressState,
     CableProgressStep,
@@ -64,6 +65,9 @@ class CabinetLayoutItem(BaseModel):
     cabinet_uid: str
     data_hall_id: str
     cabinet_id: str
+    rack_tag: str | None = None
+    fdp_nearest_rack_id: str | None = None
+    fdp_nearest_rack_basis: str | None = None
     category: str
     cabinet_group: str
     lifecycle_status: str
@@ -130,6 +134,37 @@ class CabinetDetailResponse(BaseModel):
     change_operations: list[Operation] = Field(default_factory=list)
 
 
+class PlannedFdpCircuit(BaseModel):
+    cable_uid: str
+    cable_type: str
+    fdp_port: str
+    switch_port_uid: str
+    peer_fdp_port: str
+    peer_switch_port_uid: str
+
+
+class PlannedFdpCircuitPage(BaseModel):
+    cabinet_uid: str
+    source_version: str | None = None
+    total_circuits: int = 0
+    offset: int
+    limit: int
+    circuits: list[PlannedFdpCircuit] = Field(default_factory=list)
+
+
+class PlannedFdpConnection(BaseModel):
+    target_cabinet_uid: str
+    target_category: str = ""
+    target_cabinet_group: str = ""
+    total_circuits: int
+    cable_type_counts: dict[str, int]
+
+
+class PlannedFdpConnections(BaseModel):
+    source_version: str | None = None
+    connections: list[PlannedFdpConnection] = Field(default_factory=list)
+
+
 class CabinetConnectionSummaryRequest(BaseModel):
     cabinet_uids: list[str] = Field(min_length=1, max_length=100)
 
@@ -156,6 +191,10 @@ class CabinetCableDetail(BaseModel):
     note: str = ""
     a_port_uid: str
     z_port_uid: str
+    a_cabinet_uid: str | None = None
+    z_cabinet_uid: str | None = None
+    a_port_name: str | None = None
+    z_port_name: str | None = None
     a_optic: str = ""
     z_optic: str = ""
     change_status: str = "green"
@@ -324,14 +363,17 @@ class OperationListResponse(BaseModel):
 def cabinet_layout(
     data_hall: str | None = None,
     database_path: str = str(DEFAULT_RUNTIME_DATABASE_PATH),
+    category: str | None = None,
 ) -> list[CabinetLayoutItem]:
     if use_postgresql_topology_storage():
-        return _postgres_cabinet_layout(data_hall)
+        return _postgres_cabinet_layout(data_hall, category)
 
     database = _load_cached_database(database_path)
     cabinets = database.cabinets
     if data_hall:
         cabinets = [cabinet for cabinet in cabinets if cabinet.data_hall_id == data_hall.upper()]
+    if category:
+        cabinets = [cabinet for cabinet in cabinets if cabinet.category == category]
 
     progress_stats = _load_cached_cabinet_progress(database_path, database)
     return [_layout_item(cabinet, progress_stats) for cabinet in sorted(cabinets, key=_cabinet_sort_key)]
@@ -949,6 +991,105 @@ def cabinet_detail(
 
 
 @router.get(
+    "/cabinets/{cabinet_uid}/planned-fdp-connections",
+    response_model=PlannedFdpConnections,
+)
+def planned_fdp_connections(cabinet_uid: str, user: AuthUser = Depends(current_user)) -> PlannedFdpConnections:
+    with session_factory()() as session:
+        cabinet, source = _postgres_planned_fdp_design(session, cabinet_uid.upper())
+        if source is None:
+            return PlannedFdpConnections()
+
+        design = db.FdpCircuitDesign
+        scope, switch_cabinet = _planned_fdp_circuit_scope(cabinet.uid, source.uid)
+        counts: dict[str, dict[str, int]] = {}
+        for target_uid, cable_type, count in session.execute(
+            select(switch_cabinet, design.cable_type, func.count()).select_from(design)
+            .where(*scope).group_by(switch_cabinet, design.cable_type)
+        ):
+            counts.setdefault(target_uid, {})[cable_type] = count
+
+        targets = {target.uid: target for target in session.scalars(select(db.Cabinet).where(
+            db.Cabinet.uid.in_(counts), db.Cabinet.project_uid == cabinet.project_uid, db.Cabinet.deleted_at.is_(None),
+        ))}
+        connections = [PlannedFdpConnection(
+            target_cabinet_uid=uid,
+            target_category=targets[uid].category if uid in targets else "",
+            target_cabinet_group=targets[uid].cabinet_group if uid in targets else "",
+            total_circuits=sum(cable_types.values()),
+            cable_type_counts=dict(sorted(cable_types.items())),
+        ) for uid, cable_types in counts.items()]
+        return PlannedFdpConnections(
+            source_version=source.version_name,
+            connections=sorted(connections, key=lambda connection: (-connection.total_circuits, connection.target_cabinet_uid)),
+        )
+
+
+@router.get(
+    "/cabinets/{cabinet_uid}/planned-fdp-circuits",
+    response_model=PlannedFdpCircuitPage,
+)
+def planned_fdp_circuits(
+    cabinet_uid: str,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    switch_cabinet_uid: str | None = None,
+    user: AuthUser = Depends(current_user),
+) -> PlannedFdpCircuitPage:
+    with session_factory()() as session:
+        cabinet, source = _postgres_planned_fdp_design(session, cabinet_uid.upper())
+        if source is None:
+            return PlannedFdpCircuitPage(cabinet_uid=cabinet.uid, offset=offset, limit=limit)
+
+        design = db.FdpCircuitDesign
+        scope, switch_cabinet = _planned_fdp_circuit_scope(cabinet.uid, source.uid)
+        if switch_cabinet_uid:
+            scope = (*scope, switch_cabinet == switch_cabinet_uid.upper())
+        total = session.execute(select(func.count()).select_from(design).where(*scope)).scalar_one()
+        rows = session.scalars(select(design).where(*scope).order_by(
+            design.source_sheet, design.source_row, design.cable_uid,
+        ).offset(offset).limit(limit))
+        circuits = []
+        for row in rows:
+            on_a_side = row.a_fdp_rack_uid == cabinet.uid
+            circuits.append(PlannedFdpCircuit(
+                cable_uid=row.cable_uid,
+                cable_type=row.cable_type,
+                fdp_port=row.a_fdp_port if on_a_side else row.z_fdp_port,
+                switch_port_uid=row.a_port_uid if on_a_side else row.z_port_uid,
+                peer_fdp_port=row.z_fdp_port if on_a_side else row.a_fdp_port,
+                peer_switch_port_uid=row.z_port_uid if on_a_side else row.a_port_uid,
+            ))
+        return PlannedFdpCircuitPage(
+            cabinet_uid=cabinet.uid, source_version=source.version_name, total_circuits=total,
+            offset=offset, limit=limit, circuits=circuits,
+        )
+
+
+def _postgres_planned_fdp_design(session: Session, cabinet_uid: str) -> tuple[db.Cabinet, db.SourceImport | None]:
+    if not use_postgresql_topology_storage():
+        raise HTTPException(status_code=400, detail="Planned FDP circuits require PostgreSQL topology storage.")
+    cabinet = _postgres_cabinet_record(session, cabinet_uid)
+    if cabinet.category != "FDP":
+        raise HTTPException(status_code=404, detail=f"Cabinet '{cabinet.uid}' is not an FDP rack.")
+    source = session.scalar(select(db.SourceImport).where(
+        db.SourceImport.project_uid == cabinet.project_uid,
+        db.SourceImport.source_type == "fdp_circuit_design",
+        db.SourceImport.summary["status"].astext == "planned",
+    ).order_by(db.SourceImport.version_date.desc().nulls_last(), db.SourceImport.created_at.desc(), db.SourceImport.uid).limit(1))
+    return cabinet, source
+
+
+def _planned_fdp_circuit_scope(cabinet_uid: str, source_uid: str):
+    design = db.FdpCircuitDesign
+    on_a_side = design.a_fdp_rack_uid == cabinet_uid
+    scope = (design.source_import_uid == source_uid, or_(on_a_side, design.z_fdp_rack_uid == cabinet_uid))
+    port = case((on_a_side, design.a_port_uid), else_=design.z_port_uid)
+    switch_cabinet = func.concat(func.split_part(port, ":", 1), ":", func.split_part(port, ":", 2))
+    return scope, switch_cabinet
+
+
+@router.get(
     "/cabinets/{source_cabinet_uid}/connections/{target_cabinet_uid}/cables",
     response_model=CabinetCableDetailResponse,
 )
@@ -1317,7 +1458,7 @@ def _postgres_http_exception(exc: ValueError) -> HTTPException:
     return HTTPException(status_code=status_code, detail=detail)
 
 
-def _postgres_cabinet_layout(data_hall: str | None = None) -> list[CabinetLayoutItem]:
+def _postgres_cabinet_layout(data_hall: str | None = None, category: str | None = None) -> list[CabinetLayoutItem]:
     with session_factory()() as session:
         clauses = [
             db.Cabinet.project_uid == DEFAULT_PROJECT_UID,
@@ -1325,6 +1466,8 @@ def _postgres_cabinet_layout(data_hall: str | None = None) -> list[CabinetLayout
         ]
         if data_hall:
             clauses.append(db.Cabinet.room_uid == _postgres_room_uid(data_hall.upper()))
+        if category:
+            clauses.append(db.Cabinet.category == category)
 
         rows = session.execute(
             select(db.Cabinet)
@@ -1336,11 +1479,10 @@ def _postgres_cabinet_layout(data_hall: str | None = None) -> list[CabinetLayout
 
 def _postgres_data_hall_cable_summary(data_hall_id: str) -> DataHallCableSummaryResponse:
     room_uid = _postgres_room_uid(data_hall_id)
-    port_prefix = f"{data_hall_id}:"
-    # Port UIDs start with the data-hall ID, so the summary can avoid joining both
-    # endpoint ports across the entire topology just to recover their room IDs.
-    a_data_hall = func.split_part(db.Cable.a_port_uid, ":", 1)
-    z_data_hall = func.split_part(db.Cable.z_port_uid, ":", 1)
+    # Inventory ports include the hall in their ID. Mega trunks use logical ports.
+    hall_id = func.split_part(db.Port.room_uid, ":", 3)
+    a_data_hall = _postgres_mega_trunk_port_value(db.Cable.a_port_uid, hall_id, func.split_part(db.Cable.a_port_uid, ":", 1))
+    z_data_hall = _postgres_mega_trunk_port_value(db.Cable.z_port_uid, hall_id, func.split_part(db.Cable.z_port_uid, ":", 1))
     with session_factory()() as session:
         if session.get(db.Room, room_uid) is None:
             raise HTTPException(status_code=404, detail=f"Data hall '{data_hall_id}' was not found.")
@@ -1356,8 +1498,8 @@ def _postgres_data_hall_cable_summary(data_hall_id: str) -> DataHallCableSummary
                 db.Cable.project_uid == DEFAULT_PROJECT_UID,
                 db.Cable.deleted_at.is_(None),
                 or_(
-                    db.Cable.a_port_uid.like(f"{port_prefix}%"),
-                    db.Cable.z_port_uid.like(f"{port_prefix}%"),
+                    _postgres_port_in_hall(db.Cable.a_port_uid, data_hall_id),
+                    _postgres_port_in_hall(db.Cable.z_port_uid, data_hall_id),
                 ),
             )
             .group_by(a_data_hall, z_data_hall, db.Cable.cable_type, db.Cable.import_status)
@@ -1427,16 +1569,13 @@ def _postgres_cabinet_connection_summaries(
     cabinet_uids: list[str],
 ) -> list[CabinetConnectionSummaryResponse]:
     source_uids = set(cabinet_uids)
-    a_cabinet_uid = func.concat(
-        func.split_part(db.Cable.a_port_uid, ":", 1),
-        ":",
-        func.split_part(db.Cable.a_port_uid, ":", 2),
-    )
-    z_cabinet_uid = func.concat(
-        func.split_part(db.Cable.z_port_uid, ":", 1),
-        ":",
-        func.split_part(db.Cable.z_port_uid, ":", 2),
-    )
+
+    def endpoint_cabinet(port_uid):
+        inventory_uid = func.concat(func.split_part(port_uid, ":", 1), ":", func.split_part(port_uid, ":", 2))
+        return _postgres_mega_trunk_port_value(port_uid, db.Port.cabinet_uid, inventory_uid)
+
+    a_cabinet_uid = endpoint_cabinet(db.Cable.a_port_uid)
+    z_cabinet_uid = endpoint_cabinet(db.Cable.z_port_uid)
 
     with session_factory()() as session:
         cabinet_rows = {
@@ -1531,11 +1670,27 @@ def _postgres_cabinet_connection_summaries(
         return summaries
 
 
+def _postgres_cabinet_record(session: Session, cabinet_uid: str) -> db.Cabinet:
+    cabinet_row = session.get(db.Cabinet, cabinet_uid)
+    if cabinet_row is None and ":" not in cabinet_uid:
+        matches = list(session.scalars(select(db.Cabinet).where(
+            db.Cabinet.project_uid == DEFAULT_PROJECT_UID,
+            db.Cabinet.deleted_at.is_(None),
+            db.Cabinet.category == "FDP",
+            or_(db.Cabinet.cabinet_id == cabinet_uid, db.Cabinet.layout["rack_tag"].astext == cabinet_uid),
+        ).limit(2)))
+        if len(matches) > 1:
+            raise HTTPException(status_code=409, detail="Use the FDP tag or the full cabinet ID to disambiguate the position.")
+        cabinet_row = next(iter(matches), None)
+    if cabinet_row is None or cabinet_row.deleted_at is not None or cabinet_row.project_uid != DEFAULT_PROJECT_UID:
+        raise HTTPException(status_code=404, detail=f"Cabinet '{cabinet_uid}' was not found.")
+    return cabinet_row
+
+
 def _postgres_cabinet_detail(cabinet_uid: str) -> CabinetDetailResponse:
     with session_factory()() as session:
-        cabinet_row = session.get(db.Cabinet, cabinet_uid)
-        if cabinet_row is None or cabinet_row.deleted_at is not None or cabinet_row.project_uid != DEFAULT_PROJECT_UID:
-            raise HTTPException(status_code=404, detail=f"Cabinet '{cabinet_uid}' was not found.")
+        cabinet_row = _postgres_cabinet_record(session, cabinet_uid)
+        cabinet_uid = cabinet_row.uid
 
         port_rows = list(
             session.execute(
@@ -1676,9 +1831,9 @@ def _postgres_data_hall_cables(
     offset: int,
 ) -> CabinetCableDetailResponse:
     room_uid = _postgres_room_uid(data_hall_id)
-    source_port_prefix = f"{data_hall_id}:"
     normalized_target_data_hall = target_data_hall.upper() if target_data_hall else None
-    target_port_prefix = f"{normalized_target_data_hall}:" if normalized_target_data_hall else None
+    a_in_source = _postgres_port_in_hall(db.Cable.a_port_uid, data_hall_id)
+    z_in_source = _postgres_port_in_hall(db.Cable.z_port_uid, data_hall_id)
     with session_factory()() as session:
         if session.get(db.Room, room_uid) is None:
             raise HTTPException(status_code=404, detail=f"Data hall '{data_hall_id}' was not found.")
@@ -1687,38 +1842,18 @@ def _postgres_data_hall_cables(
             db.Cable.deleted_at.is_(None),
         ]
         if scope == "internal":
-            clauses.extend([
-                db.Cable.a_port_uid.like(f"{source_port_prefix}%"),
-                db.Cable.z_port_uid.like(f"{source_port_prefix}%"),
-            ])
+            clauses.extend([a_in_source, z_in_source])
             target_label = data_hall_id
         elif scope == "external":
-            if target_port_prefix is not None:
+            if normalized_target_data_hall is not None:
                 clauses.append(
                     or_(
-                        and_(
-                            db.Cable.a_port_uid.like(f"{source_port_prefix}%"),
-                            db.Cable.z_port_uid.like(f"{target_port_prefix}%"),
-                        ),
-                        and_(
-                            db.Cable.a_port_uid.like(f"{target_port_prefix}%"),
-                            db.Cable.z_port_uid.like(f"{source_port_prefix}%"),
-                        ),
+                        and_(a_in_source, _postgres_port_in_hall(db.Cable.z_port_uid, normalized_target_data_hall)),
+                        and_(_postgres_port_in_hall(db.Cable.a_port_uid, normalized_target_data_hall), z_in_source),
                     )
                 )
             else:
-                clauses.append(
-                    or_(
-                        and_(
-                            db.Cable.a_port_uid.like(f"{source_port_prefix}%"),
-                            ~db.Cable.z_port_uid.like(f"{source_port_prefix}%"),
-                        ),
-                        and_(
-                            db.Cable.z_port_uid.like(f"{source_port_prefix}%"),
-                            ~db.Cable.a_port_uid.like(f"{source_port_prefix}%"),
-                        ),
-                    )
-                )
+                clauses.append(or_(and_(a_in_source, ~z_in_source), and_(z_in_source, ~a_in_source)))
             target_label = normalized_target_data_hall if normalized_target_data_hall else "EXTERNAL"
         else:
             raise HTTPException(status_code=422, detail="scope must be 'internal' or 'external'.")
@@ -1864,6 +1999,9 @@ def _postgres_layout_item(
         cabinet_uid=row.uid,
         data_hall_id=data_hall_id,
         cabinet_id=row.cabinet_id,
+        rack_tag=row.layout.get("rack_tag") if row.layout else None,
+        fdp_nearest_rack_id=row.layout.get("fdp_nearest_rack_id") if row.layout else None,
+        fdp_nearest_rack_basis=row.layout.get("fdp_nearest_rack_basis") if row.layout else None,
         category=row.category,
         cabinet_group=row.cabinet_group,
         lifecycle_status=row.lifecycle_status,
@@ -1901,6 +2039,16 @@ def _postgres_cables_for_cabinet(session, cabinet_uid: str):
     ).all()
 
 
+def _postgres_mega_trunk_port_value(port_uid, column, fallback=None):
+    value = select(column).where(db.Port.uid == port_uid, db.Port.deleted_at.is_(None)).scalar_subquery()
+    return case((db.Cable.cable_type == FDP_MEGA_TRUNK_TYPE, value), else_=fallback)
+
+
+def _postgres_port_in_hall(port_uid, hall_id: str):
+    logical_room = _postgres_mega_trunk_port_value(port_uid, db.Port.room_uid)
+    return or_(port_uid.startswith(f"{hall_id}:"), func.coalesce(logical_room, "") == _postgres_room_uid(hall_id))
+
+
 def _postgres_cable_detail_columns():
     return (
         db.Cable.uid,
@@ -1915,6 +2063,10 @@ def _postgres_cable_detail_columns():
         db.Cable.note,
         db.Cable.a_port_uid,
         db.Cable.z_port_uid,
+        _postgres_mega_trunk_port_value(db.Cable.a_port_uid, db.Port.cabinet_uid).label("a_cabinet_uid"),
+        _postgres_mega_trunk_port_value(db.Cable.z_port_uid, db.Port.cabinet_uid).label("z_cabinet_uid"),
+        _postgres_mega_trunk_port_value(db.Cable.a_port_uid, db.Port.port_name).label("a_port_name"),
+        _postgres_mega_trunk_port_value(db.Cable.z_port_uid, db.Port.port_name).label("z_port_name"),
         db.Cable.a_optic,
         db.Cable.z_optic,
     )
@@ -1980,19 +2132,28 @@ def _postgres_cable_detail(row, *, change_status: str = "green") -> CabinetCable
         note=row.note,
         a_port_uid=row.a_port_uid,
         z_port_uid=row.z_port_uid,
+        a_cabinet_uid=getattr(row, "a_cabinet_uid", None),
+        z_cabinet_uid=getattr(row, "z_cabinet_uid", None),
+        a_port_name=getattr(row, "a_port_name", None),
+        z_port_name=getattr(row, "z_port_name", None),
         a_optic=_postgres_optic_model(row.a_optic),
         z_optic=_postgres_optic_model(row.z_optic),
         change_status=change_status,
     )
 
 
-def _postgres_source_update_statuses(session, cable_uids: list[str]) -> dict[str, str]:
+def _postgres_source_update_statuses(session, cable_uids: list[str], *, project_uid: str = DEFAULT_PROJECT_UID) -> dict[str, str]:
     if not cable_uids:
         return {}
+    if len(cable_uids) > 10_000:
+        statuses = {}
+        for start in range(0, len(cable_uids), 10_000):
+            statuses.update(_postgres_source_update_statuses(session, cable_uids[start:start + 10_000], project_uid=project_uid))
+        return statuses
     operations = session.execute(
         select(db.OperationLog)
         .where(
-            db.OperationLog.project_uid == DEFAULT_PROJECT_UID,
+            db.OperationLog.project_uid == project_uid,
             db.OperationLog.entity_type == "cable",
             db.OperationLog.entity_uid.in_(cable_uids),
             db.OperationLog.operation_type == "source_update",

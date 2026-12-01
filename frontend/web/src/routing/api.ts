@@ -1,6 +1,6 @@
 import type { ResolvedLayout, Resource, RoutingGraph, RoutingLayout, RoutePreview, PlacementSource, PlacementCables, CableReview, JunctionPreview } from "./types";
 import { decodeCableReview, type IndexedReview } from "./reviewEncoding";
-import type { BundleContents, OrderDraft, SectionEnd, SectionOrder, SectionOrderRequest } from "./bundleOrderTypes";
+import type { BundleContents, OrderDraft, RackPair, SectionEnd, SectionOrder, SectionOrderRequest } from "./bundleOrderTypes";
 
 const BASE = `${import.meta.env.VITE_API_BASE_URL ?? ""}/routing`;
 const sectionRequest=(payload:SectionOrderRequest):SectionOrderRequest=>({...payload,span:Object.fromEntries(["passage_band_uid","cross_route_uid","start_station_in","end_station_in","from_passage_band_uid","to_passage_band_uid","tier"].map(k=>[k,payload.span[k as keyof typeof payload.span]])) as SectionOrderRequest["span"]});
@@ -24,7 +24,7 @@ export const routingApi = {
   bundleContents: (uid:string,placement:string,end:SectionEnd,signal?:AbortSignal) => request<BundleContents>(`/layouts/${uid}/bundle-placements/${placement}/contents?section_end=${end}`,"GET",undefined,signal),
   saveBundleContents: (uid:string,placement:string,end:SectionEnd,payload:OrderDraft) => request<BundleContents>(`/layouts/${uid}/bundle-placements/${placement}/contents?section_end=${end}`,"PUT",payload),
   clearBundleContents: (uid:string,placement:string,end:SectionEnd,version:string) => request<void>(`/layouts/${uid}/bundle-placements/${placement}/contents?${new URLSearchParams({section_end:end,expected_version:version})}`,"DELETE"),
-  unitCables: (uid:string,unit:object,signal?:AbortSignal) => request<{cables:import("./types").InventoryCable[]}>(`/layouts/${uid}/unit-cables`,"POST",unit,signal),
+  unitCables: (uid:string,unit:object,signal?:AbortSignal) => request<{cables:import("./types").InventoryCable[];rack_pair?:RackPair|null}>(`/layouts/${uid}/unit-cables`,"POST",unit,signal),
   placementSources: (uid: string, signal?: AbortSignal) => request<PlacementSource[]>(`/layouts/${uid}/placement-sources`, "GET", undefined, signal),
   placementCables: (layout: string, uid: string, signal?: AbortSignal) => request<PlacementCables>(`/layouts/${layout}/bundle-placements/${uid}/cables`, "GET", undefined, signal),
   cableReview: async (layout: string, signal?: AbortSignal, scope = "pilot") => decodeCableReview(await request<CableReview | IndexedReview>(`/layouts/${layout}/cable-review?scope=${scope}`, "GET", undefined, signal)),

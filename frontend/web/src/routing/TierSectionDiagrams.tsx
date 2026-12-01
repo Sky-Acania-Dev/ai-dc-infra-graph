@@ -7,6 +7,7 @@ import { SectionBundleDetail } from "./SectionBundleDetail";
 import { directionName, sectionView } from "./sectionDirections";
 import { ActualSectionOrderPanel } from "./ActualSectionOrderPanel";
 import { BundleContentsPanel } from "./BundleContentsPanel";
+import { SectionCallout } from "./SectionCallout";
 import type { SegmentSpan } from "./types";
 
 type Model = ReturnType<typeof segmentTierModel>;
@@ -44,9 +45,15 @@ export function TierSectionDiagrams({ data, model, onSelectPlacement, selectedPl
       <button aria-label="Reverse section viewing direction" aria-pressed={reversed} onClick={onReverse}>⇄ Reverse view</button>
     </div>
     <small className="section-view-caption">{view.from && view.to ? `View ${directionName(view.from)} → ${directionName(view.to)}` : "View direction unset"} · bottom stays down</small>
-    {selected && <SectionBundleDetail block={selected} mode={mode} onClose={() => onSelectPlacement(null)} />}
-    {selected&&data.layout?.uid&&<BundleContentsPanel layout={data.layout.uid} placement={selected.uid} canManage={canManage} onSelectGroup={onSelectGroup} onSelectUnit={onSelectUnit}/>}
     {actualSection&&segment&&<ActualSectionOrderPanel key={JSON.stringify(segment)} data={data} span={segment} canManage={canManage} reversed={reversed} mode={mode} onSelectGroup={onSelectGroup} onSelectUnit={onSelectUnit}/>}
     {(!actualSection||model.blocks.length>0)&&(model.tiers.length ? model.tiers : [null]).map(tier => <SectionOccupationDiagram key={tier ?? "unassigned"} tier={tier} model={model} mode={mode} reversed={reversed} selectedPlacementUid={selectedPlacementUid} onSelectPlacement={onSelectPlacement} />)}
+    {selected && <SectionCallout key={selected.uid} title={selected.label} summary={`Tier ${selected.tier} bundle section`} onClose={() => {
+      onSelectPlacement(null);
+      onSelectGroup?.(null);
+      onSelectUnit?.(null);
+    }}>
+      <SectionBundleDetail block={selected} mode={mode} />
+      {data.layout?.uid && <BundleContentsPanel layout={data.layout.uid} placement={selected.uid} canManage={canManage} onSelectGroup={onSelectGroup} onSelectUnit={onSelectUnit} />}
+    </SectionCallout>}
   </section>;
 }

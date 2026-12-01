@@ -20,6 +20,14 @@ export function ConceptualGraph({ data, graph, view, scale, tiers, selection, on
       const a = view.projectNode(source), b = view.projectNode(target), offset = (source.tier - 2) * 4 * routeInkScale(scale) / scale;
       if (!visibleLine(a,b,viewport)) return null;
       const active = selected("edge", edge.id);
+      if (edge.edge_type === "RACK_TRAY") return <g key={edge.id} data-selectable="true" role="button" tabIndex={0}
+        aria-label={`Select ${edge.label} · Tier 1`}
+        onClick={event => { event.stopPropagation(); onSelect({kind:"edge",uid:edge.id}); }}
+        onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect({kind:"edge",uid:edge.id}); } }}>
+        <RouteStroke a={a} b={b} scale={scale} selected={active} tier={1} />
+        <line x1={a.x} x2={b.x} y1={a.y} y2={b.y} stroke="transparent" strokeWidth={10} vectorEffect="non-scaling-stroke" />
+        <title>{edge.label} · Tier 1 · {formatInches(edge.planar_length_in)} schematic length</title>
+      </g>;
       return <g key={edge.id} pointerEvents="none" className={`routing-tier-${source.tier}`}>
           <RouteStroke a={{ x: a.x + offset, y: a.y + offset }} b={{ x: b.x + offset, y: b.y + offset }} scale={scale} selected={active} tier={source.tier} usable={edge.usable} cableClasses={muteCableMarkings ? [] : edge.cable_classes} />
         <title>{`${edge.edge_type} · Tier ${source.tier} · Planar pathway length ${formatInches(edge.planar_length_in)} · Width ${edge.width_in == null ? "not separately measured" : formatInches(edge.width_in)}`}</title>
@@ -28,12 +36,19 @@ export function ConceptualGraph({ data, graph, view, scale, tiers, selection, on
     {layer!=="pathways"&&targets.map(junction => {
       const node = junction.members[0], {point,hitRadius} = junction;
       if (!visibleLine(point,point,viewport)) return null;
-      return <g key={junction.id} data-selectable="true" data-physical-junction={junction.id} role="button" tabIndex={0} aria-label={`Inspect ${node.passage_code} junction at ${formatInches(node.station_in)}`}
+      const jumper = node.node_type === "RACK_TRAY_JUNCTION";
+      const label = jumper ? `${node.label} jumper` : `${node.passage_code} junction at ${formatInches(node.station_in)}`;
+      const radius = Math.min((jumper ? 5 : 3) * detail / scale,hitRadius*.7);
+      const isSelected = junction.members.some(n=>selected("node",n.id));
+      return <g key={junction.id} data-selectable="true" data-physical-junction={junction.id} role="button" tabIndex={0} aria-label={`Inspect ${label}`}
         onClick={event => { event.stopPropagation(); onSelect({ kind: "node", uid: node.id }); }} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") {event.preventDefault();event.stopPropagation();onSelect({ kind: "node", uid: node.id });} }}>
         <circle cx={point.x} cy={point.y} r={hitRadius} fill="transparent" data-junction-hit-target="true" />
-        <circle cx={point.x} cy={point.y} r={Math.min(3 * detail / scale,hitRadius*.7)} pointerEvents="none"
-          className={`conceptual-station ${junction.members.some(n=>selected("node",n.id)) ? "selected" : ""}`} style={{strokeWidth: 1.5 * detail}} vectorEffect="non-scaling-stroke" />
-        <title>{`${node.passage_code} · ${junction.members.map(n=>`Tier ${n.tier}`).join(" / ")} · ${node.label ?? "Passage station"}`}</title>
+        {jumper ? <path d={`M ${point.x} ${point.y - radius} l ${radius} ${radius} l ${-radius} ${radius} l ${-radius} ${-radius} Z`}
+          className={`routing-opening ${isSelected ? "selected" : ""}`} pointerEvents="none" vectorEffect="non-scaling-stroke" /> :
+          <circle cx={point.x} cy={point.y} r={radius} pointerEvents="none" className={`conceptual-station ${isSelected ? "selected" : ""}`}
+            style={{strokeWidth: 1.5 * detail}} vectorEffect="non-scaling-stroke" />}
+        <title>{jumper ? `${label} · ${junction.members.map(n=>`Tier ${n.tier}`).join(" / ")}` :
+          `${node.passage_code} · ${junction.members.map(n=>`Tier ${n.tier}`).join(" / ")} · ${node.label ?? "Passage station"}`}</title>
       </g>;
     })}
     {layer!=="pathways"&&data.vertical_transitions.map((opening, index) => {

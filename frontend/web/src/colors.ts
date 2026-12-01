@@ -2,7 +2,7 @@ export function categoryColor(category: string): string {
   const normalized = category.toUpperCase();
   if (normalized.startsWith("VR-NVL")) return "#BE123C";
   if (normalized.startsWith("HD-GB3") || normalized.includes("GB-3") || normalized.includes("GPU")) return "#EF4444";
-  if (normalized === "FDP-B1") return "#06B6D4";
+  if (normalized === "FDP" || normalized === "FDP-B1") return "#06B6D4";
   if (normalized.startsWith("T1-FE-")) return "#06B6D4";
   if (normalized.startsWith("T2-RO")) return "#67E8F9";
   if (normalized.startsWith("T2-")) return "#FACC15";
@@ -16,6 +16,7 @@ export function categoryColor(category: string): string {
     "HD-GB3e": "#DC2626",
     RES: "#9CA3AF",
     U: "#E5E7EB",
+    "N/A": "#E2E8F0",
     "T0-RO-v1a": "#2563EB",
     "T0-RO-v2a": "#1D4ED8",
     "T0-RO-v2b": "#3B82F6",

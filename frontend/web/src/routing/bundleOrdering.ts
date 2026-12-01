@@ -50,10 +50,10 @@ export function rackOrderedUnits(units: OrderUnit[], basis: "source" | "destinat
 }
 
 export function unitSelector(u:OrderUnit) {
-  return Object.fromEntries(["kind","cable_uids","source_cabinet_uid","destination_cabinet_uid","cable_type","layer","position","slot_width","slot_height","label"].filter(k=>k in u).map(k=>[k,u[k as keyof OrderUnit]]));
+  return Object.fromEntries(["kind","cable_uids","source_cabinet_uid","destination_cabinet_uid","cable_type","layer","position","slot_width","slot_height","label","section_box"].filter(k=>k in u).map(k=>[k,u[k as keyof OrderUnit]]));
 }
 
-export function orderDraft(value: BundleContents, units=value.units, columns=value.grid_columns, rows=value.grid_rows): OrderDraft {
-  return {expected_version:value.version,grid_columns:columns,grid_rows:rows,notes:value.notes,
+export function orderDraft(value: BundleContents, units=value.units, columns=value.grid_columns, rows=value.grid_rows, pairGrid=value.pair_grid??null): OrderDraft {
+  return {expected_version:value.version,grid_columns:columns,grid_rows:rows,notes:value.notes,pair_grid:pairGrid,
     units:units.map(unitSelector)};
 }

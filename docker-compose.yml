@@ -29,6 +29,8 @@ services:
       ACTIVE_PROJECT_UID: ${ACTIVE_PROJECT_UID:-MSK01}
       PROJECT_RUNTIME_DATABASE_PATH: ${PROJECT_RUNTIME_DATABASE_PATH:-data/runtime/current_database.json}
       TOPOLOGY_STORAGE_BACKEND: ${TOPOLOGY_STORAGE_BACKEND:-postgresql}
+      AUTH_MODE: ${AUTH_MODE:-development}
+      AUTH_PROXY_SECRET: ${AUTH_PROXY_SECRET:-}
     ports:
       - "8000:8000"
     volumes:

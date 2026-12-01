@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { defaultRackBasis } from "./bundleOrdering";
 import { routingApi } from "./api";
 import { CableUnitOrderEditor } from "./CableUnitOrderEditor";
+import { SpineCoreSectionProfile } from "./SpineCoreSectionProfile";
 import type { SectionEnd, SectionOrder } from "./bundleOrderTypes";
 import type { ResolvedLayout, SegmentSpan, Tier } from "./types";
 
@@ -25,7 +26,8 @@ export function ActualSectionOrderPanel({data,span,canManage,onSelectGroup,onSel
     <small>Start = lower station / NORTH end. End = higher station / SOUTH end. End overrides are independent.</small>
     {loading&&<p role="status">Loading actual sectional groups…</p>}{error&&<p role="alert" className="routing-error">{error} <button onClick={()=>setReload(v=>v+1)}>Reload order</button></p>}
     {dirty&&<small>Save or discard this draft before changing its tier or end.</small>}
-    {value&&<CableUnitOrderEditor key={`${signature}:${tier}:${end}`} value={value} canManage={canManage} basis={defaultRackBasis(value.units,end==="END"?"destination":"source")} reversed={reversed} mode={mode} onReload={()=>setReload(v=>v+1)} onDirty={setDirty} onSelectGroup={onSelectGroup} onSelectUnit={onSelectUnit} title={`${end==="SPAN"?"Default":end==="START"?"Start":"End"} order · Tier ${tier}`}
+    {value?.spine_core_profile && <SpineCoreSectionProfile profile={value.spine_core_profile} reversed={reversed} />}
+    {value&&<CableUnitOrderEditor key={`${signature}:${tier}:${end}`} value={value} layoutUid={data.layout.uid} canManage={canManage} basis={defaultRackBasis(value.units,end==="END"?"destination":"source")} reversed={reversed} mode={mode} groupByCableType onReload={()=>setReload(v=>v+1)} onDirty={setDirty} onSelectGroup={onSelectGroup} onSelectUnit={onSelectUnit} title={`${end==="SPAN"?"Default":end==="START"?"Start":"End"} order · Tier ${tier}`}
       onReset={value.bundle_placement_uid&&value.defined_end===end?async()=>{const saved=await routingApi.bundleContents(data.layout.uid,value.bundle_placement_uid!,end);await routingApi.clearBundleContents(data.layout.uid,value.bundle_placement_uid!,end,saved.version);setReload(v=>v+1);}:undefined}
       onSave={async contents=>{setValue(await routingApi.saveSectionOrder(data.layout.uid,{span:{...span,tier},section_end:end,contents}));}}/>}
   </section>;

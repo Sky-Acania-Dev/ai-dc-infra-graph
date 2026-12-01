@@ -5,6 +5,7 @@ export function ConnectionCard({
   title, metric, subtitle, cableTypeCounts, status, actions, children,
   className = "", formatNumber = value => value.toLocaleString(), onViewCableType,
   onSelect, selected, selectLabel, cableTypeControl, cableTypeLabel,
+  onViewCableCount, cableCountLabel,
 }: {
   title: ReactNode;
   metric: ReactNode;
@@ -21,6 +22,8 @@ export function ConnectionCard({
   selectLabel?: string;
   cableTypeControl?: (type: string) => ReactNode;
   cableTypeLabel?: (type: string) => ReactNode;
+  onViewCableCount?: (type: string) => void;
+  cableCountLabel?: (type: string) => string;
 }) {
   return <article className={`connection-item ${className}`.trim()} onClick={onSelect ? event => {
     if (!(event.target as Element).closest('button, input, select, textarea, a, label')) onSelect();
@@ -29,11 +32,16 @@ export function ConnectionCard({
     {status}
     {subtitle && <div className="connection-meta">{subtitle}</div>}
     <ul className={`cable-types${onViewCableType ? " cable-types-with-actions" : ""}`}>
-      {Object.entries(cableTypeCounts).map(([type, count]) => <li key={type} className={cableTypeControl ? "cable-type-selectable" : undefined}>{cableTypeControl?.(type)}<span>{cableTypeLabel?.(type) ?? type}</span><b>{formatNumber(count)}</b>
+      {Object.entries(cableTypeCounts).map(([type, count]) => <li key={type} className={cableTypeControl ? "cable-type-selectable" : undefined}>{cableTypeControl?.(type)}<span>{cableTypeLabel?.(type) ?? type}</span>
+        <CableTypeCount count={formatNumber(count)} label={cableCountLabel?.(type)} onView={onViewCableCount ? () => onViewCableCount(type) : undefined} />
         {onViewCableType && <button className="mini-detail-button" aria-label={`View ${type} cable details${typeof title === "string" ? ` · ${title}` : ""}`} onClick={() => onViewCableType(type)}>View cables</button>}
       </li>)}
     </ul>
     {actions}
     {children}
   </article>;
+}
+
+export function CableTypeCount({ count, label, onView }: { count: string; label?: string; onView?: () => void }) {
+  return onView ? <button type="button" className="cable-type-count" aria-label={label} title={label} onClick={onView}>{count}</button> : <b>{count}</b>;
 }

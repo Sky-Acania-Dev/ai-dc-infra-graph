@@ -2,8 +2,10 @@ import { lazy, Suspense, useState } from "react";
 import { useDragPan } from "../hooks/useDragPan";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useI18n } from "../i18n";
+import { fdpRackPositions } from "../fdpRackPositions";
 import type { CabinetLayoutItem, ChangeOrderCabinetStats } from "../types";
 import type { SelectionGesture } from "../App";
+import type { CableProgressSelection } from "../progress/progressData";
 import { CabinetGraphics } from "./CabinetGraphics";
 import { ViewerScaleSlider } from "./ViewerScaleSlider";
 import { DataHallSectionTabs } from "./DataHallSectionTabs";
@@ -16,6 +18,7 @@ type PositionedCabinet = CabinetLayoutItem & {
   block: number;
   row: number;
   col: number;
+  vacatedRackId?: string;
 };
 
 type NormalizedCabinetLayout = {
@@ -30,7 +33,8 @@ export type CabinetMapProps = {
   onPathwayInspectorActiveChange: (active: boolean) => void;
   project: string;
   building: string;
-  onOpenRouting: () => void;
+  onOpenRouting?: () => void;
+  onViewProgress?: (selection: CableProgressSelection) => void;
   showRoutes: boolean;
   onShowRoutesChange: (show: boolean) => void;
   cabinets: CabinetLayoutItem[];
@@ -215,7 +219,7 @@ export function CabinetMap(props: CabinetMapProps) {
   const width = PADDING * 2 + (maxBlock + 1) * 10 * settings.cellWidth + maxBlock * settings.blockGap;
   const height = PADDING * 2 + rowY(maxRow, settings) + settings.cellHeight;
   const mapPan = useDragPan<HTMLDivElement>();
-  const positions = positioned.map(cabinet => ({ cabinet,
+  const positions = positioned.map(cabinet => ({ cabinet, vacatedRackId: cabinet.vacatedRackId,
     x: PADDING + cabinet.block * (10 * settings.cellWidth + settings.blockGap) + cabinet.col * settings.cellWidth,
     y: PADDING + rowY(cabinet.row, settings),
   }));
@@ -234,6 +238,23 @@ export function CabinetMap(props: CabinetMapProps) {
           </div>
           <DataHallSectionTabs dataHall={dataHall} dataHalls={dataHalls} label={t("dataHall.selector")} connectedDataHallCounts={connectedDataHallCounts}
             dataHallBadges={dataHallBadges} routingGroupCounts={routingGroupCounts} onDataHallChange={onDataHallChange} />
+          {cabinets.some(cabinet => cabinet.rack_tag) && (
+            <form className="map-size-control fdp-lookup" onSubmit={event => {
+              event.preventDefault();
+              const input = event.currentTarget.elements.namedItem("fdp") as HTMLInputElement;
+              const query = input.value.trim().toUpperCase();
+              const cabinet = cabinets.find(c => c.rack_tag && (c.rack_tag === query || c.cabinet_id === query || c.fdp_nearest_rack_id === query));
+              if (!cabinet) {
+                input.setCustomValidity(t("map.fdpNotFound"));
+                input.reportValidity();
+                return;
+              }
+              onSelectCabinet(cabinet.cabinet_uid, { ctrlKey: false, metaKey: false, shiftKey: false });
+            }}>
+              <input name="fdp" type="search" required aria-label={t("map.findFdp")} placeholder="FDP-A1 / 883" onInput={event => event.currentTarget.setCustomValidity("")} />
+              <button type="submit">{t("map.findFdp")}</button>
+            </form>
+          )}
           <div className="map-size-control" aria-label={t("map.display")}>
             {(["text", "termination", "dress", "change_orders"] as MapProgressDisplay[]).map((display) => (
               <button
@@ -270,11 +291,12 @@ export function CabinetMap(props: CabinetMapProps) {
         inspectorHost={props.routingInspectorHost} onInspectorActiveChange={props.onRoutingInspectorActiveChange}
         onPathwayInspectorActiveChange={props.onPathwayInspectorActiveChange}
         pathwayInspectorHost={props.pathwayInspectorHost}
+        onViewProgress={props.onViewProgress}
         tierHost={tierHost}
         onSectionGroupCountsChange={setRouteCounts}
         canManage={props.canManage} cabinets={cabinets} settings={settings}
-        renderCabinets={(positions, clearPath) => <CabinetGraphics {...props} positions={positions} settings={settings}
-          onSelectCabinet={(uid, gesture) => { clearPath(); onSelectCabinet(uid, gesture); }} />}
+        renderCabinets={(positions, onSelectRouteCabinet) => <CabinetGraphics {...props} positions={positions} settings={settings}
+          onSelectCabinet={onSelectRouteCabinet} />}
         onSelectCabinet={onSelectCabinet} onPrefetchCabinet={onPrefetchCabinet} onClearSelection={onClearSelection} onOpenRouting={onOpenRouting} /></Suspense> : <div className="map-scroll drag-pan-surface" {...mapPan}>
         <svg
           className="cabinet-map"
@@ -291,7 +313,8 @@ export function CabinetMap(props: CabinetMapProps) {
   );
 }
 
-function normalizeCabinets(cabinets: CabinetLayoutItem[]): NormalizedCabinetLayout {
+function normalizeCabinets(inventory: CabinetLayoutItem[]): NormalizedCabinetLayout {
+  const cabinets = fdpRackPositions(inventory);
   const columnBlocks = sourceColumnBlocks(cabinets);
   const rowGroups = sourceRowGroups(cabinets, columnBlocks);
   const positioned = rowGroups.flatMap((sourceRows, rowIndex) => {

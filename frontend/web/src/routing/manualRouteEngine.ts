@@ -1,4 +1,5 @@
 import type { ManualChain, ManualDraft, ManualPreview, PlanningSegment, ReviewGroup, ReviewPath, ReviewPoint } from "./types";
+import { RoutingPriorityQueue } from "./routingPriorityQueue.ts";
 
 type Cost = {vertical: number; length: number; ids: string[]};
 const key = (p: ReviewPoint) => JSON.stringify([p.x_in, p.y_in, p.tier]);
@@ -49,12 +50,16 @@ export class ManualRouteEngine {
   shortest(start: string, end: string, forbidden: Set<string>, blockedEdges = new Set<string>()): ReviewPath | null {
     const destination = this.nodes.get(end)!;
     const heuristic = (id: string) => {const p = this.nodes.get(id)!; return Math.abs(p.x_in - destination.x_in) + Math.abs(p.y_in - destination.y_in);};
+    const tierHeuristic = (id: string) => Math.abs(this.nodes.get(id)!.tier-destination.tier);
     const initial: Cost = {vertical: 0, length: 0, ids: []};
     const best = new Map<string, Cost>([[start, initial]]);
-    const queue = [{node: start, cost: initial}];
-    while (queue.length) {
-      queue.sort((a, b) => a.cost.vertical - b.cost.vertical || a.cost.length + heuristic(a.node) - b.cost.length - heuristic(b.node) || a.cost.ids.length - b.cost.ids.length || compareIds(a.cost.ids, b.cost.ids));
-      const {node, cost} = queue.shift()!;
+    const queue = new RoutingPriorityQueue<{node:string;cost:Cost}>((a,b)=>
+      a.cost.vertical+tierHeuristic(a.node)-b.cost.vertical-tierHeuristic(b.node) ||
+      a.cost.length+heuristic(a.node)-b.cost.length-heuristic(b.node) ||
+      a.cost.ids.length-b.cost.ids.length || compareIds(a.cost.ids,b.cost.ids));
+    queue.push({node:start,cost:initial});
+    while (queue.size) {
+      const {node, cost} = queue.pop();
       if (best.get(node) !== cost) continue;
       if (node === end) return this.path(start, cost.ids, "ASTAR");
       for (const {target, id} of this.adjacency.get(node) ?? []) {
@@ -141,7 +146,7 @@ export class ManualRouteEngine {
   }
 }
 
-export function groupLabel(group: ReviewGroup) {return `${group.source_cabinet_id} ↔ ${group.destination_cabinet_id} · ${group.cable_type} × ${group.count}`;}
+export function groupLabel(group: ReviewGroup, labels?: ReadonlyMap<string,string>) {return `${labels?.get(group.source_cabinet_uid) ?? group.source_cabinet_id} ↔ ${labels?.get(group.destination_cabinet_uid) ?? group.destination_cabinet_id} · ${group.cable_type} × ${group.count}`;}
 export function pointLabel(point: ReviewPoint) {return `${point.passage_code ?? (point.cabinet_uid ? "Cabinet takeoff" : "Station")} · Tier ${point.tier}`;}
 export function sameRackPair(a: ReviewGroup, b: ReviewGroup) {return a.source_cabinet_uid === b.source_cabinet_uid && a.destination_cabinet_uid === b.destination_cabinet_uid;}
 export function emptyDraft(group: ReviewGroup): ManualDraft {return {ids: [], checkpoints: [], startTier: group.start_tier ?? 1, endTier: group.end_tier ?? 1};}

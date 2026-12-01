@@ -68,6 +68,8 @@ def route_steps(nodes, edges, data: dict) -> tuple[list[str], list[str]]:
         return display_routes.get(uid, {}).get('display_label') or rows[route['cabinet_row_uid']]['name']
 
     def destination(node):
+        if node.cabinet_uid:
+            return node.label
         if node.vertical_transition_uids:
             return ' / '.join(transitions[uid]['label'] or uid for uid in node.vertical_transition_uids)
         if node.cross_route_uid:
@@ -76,9 +78,12 @@ def route_steps(nodes, edges, data: dict) -> tuple[list[str], list[str]]:
         matching = next((r for r in data.get('geometry', {}).get('cross_routes', []) if r['station_in'] == node.station_in), None)
         return cross_label(matching['uid']) if matching else f'station {format_inches(node.station_in)}'
 
+    def opening_label(edge):
+        return edge.label or transitions.get(edge.vertical_transition_uid, {}).get('label') or edge.vertical_transition_uid
+
     groups = []
     for i, edge in enumerate(edges):
-        key = (edge.edge_type, edge.tier, edge.cross_route_uid, edge.passage_code)
+        key = (edge.edge_type, edge.tier, edge.cross_route_uid, edge.passage_code, edge.rack_tray_uid)
         if groups and edge.edge_type != 'VERTICAL' and groups[-1]['key'] == key:
             groups[-1]['end'] = nodes[i + 1]
         else:
@@ -87,21 +92,22 @@ def route_steps(nodes, edges, data: dict) -> tuple[list[str], list[str]]:
     for index, group in enumerate(groups):
         edge, a, b = (group[k] for k in ('edge', 'start', 'end'))
         if edge.edge_type == 'VERTICAL':
-            opening = transitions[edge.vertical_transition_uid]
-            label = opening['label'] or opening['uid']
+            label = opening_label(edge)
             openings.append(label)
-            steps.append(f'Use {label} on {a.passage_code} from Tier {a.tier} to Tier {b.tier}.')
+            location = f' on {a.passage_code}' if a.passage_code else ''
+            steps.append(f'Use {label}{location} from Tier {a.tier} to Tier {b.tier}.')
+        elif edge.edge_type == 'RACK_TRAY':
+            steps.append(f'Use {edge.label} on Tier 1 from {a.label} to {b.label}.')
         elif edge.edge_type == 'CROSS_ROUTE':
             label = cross_label(edge.cross_route_uid)
             if edge.cross_route_kind == 'SECTION_GAP':
                 steps.append(f'Use the section-gap cross-route ({label}) on Tier {edge.tier} from {a.passage_code} to {b.passage_code}.')
             else:
-                steps.append(f'Follow {label} on Tier {edge.tier} from {a.passage_code} to {b.passage_code}.')
+                steps.append(f'Follow {label} on Tier {edge.tier} from {a.passage_code or a.label} to {b.passage_code or b.label}.')
         else:
             next_group = groups[index + 1] if index + 1 < len(groups) else None
             if next_group and next_group['edge'].edge_type == 'VERTICAL':
-                opening = transitions[next_group['edge'].vertical_transition_uid]
-                target = opening['label'] or opening['uid']
+                target = opening_label(next_group['edge'])
             elif next_group and next_group['edge'].edge_type == 'CROSS_ROUTE':
                 target = cross_label(next_group['edge'].cross_route_uid)
             else:

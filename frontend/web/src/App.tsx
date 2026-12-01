@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { filterCableDetailsByType } from "./components/cableTypeDetails";
 import {
   addEntityGroupMembers,
+  removeEntityGroupMembers,
   createEntityGroup,
   createEntityGroupFromCableGroup,
   deleteEntityGroup,
@@ -26,7 +28,10 @@ import {
   updateDeviceStatus,
   updateEntityGroup,
   type UpdateCablePayload,
+  type SaveEntityGroupPayload,
+  type UpdateEntityGroupPayload,
 } from "./api";
+import { cableGroupDefinition, isTrackerWorkGroup } from "./groups/cableGroupFilters";
 import { CableDetailOverlay } from "./components/CableDetailOverlay";
 import { CabinetConnectionsPanel, type CabinetCableRoute, type DeviceCableRoute } from "./components/CabinetConnectionsPanel";
 import { CabinetDetailsPanel } from "./components/CabinetDetailsPanel";
@@ -63,10 +68,17 @@ import type {
   TopologyEnums,
 } from "./types";
 import { useI18n, type Locale } from "./i18n";
+import type { CableProgressRow } from "./progress/CableProgressPage";
+import { FdpRackLabels } from "./FdpRackLabels";
+import { SelectionProgressDashboard } from "./progress/SelectionProgressDashboard";
+import type { CableProgressSelection } from "./progress/progressData";
 
 const FALLBACK_DATA_HALLS = ["DH1", "DH2"];
+const WorkforcePage = lazy(() => import("./workforce/WorkforcePage").then(module => ({default: module.WorkforcePage})));
+const CableProgressPage = lazy(() => import("./progress/CableProgressPage").then(module => ({ default: module.CableProgressPage })));
 const OPERATION_POLL_INTERVAL_MS = 5000;
-type AppMode = "projects" | "topology" | "groups" | "validation" | "operations" | "routing";
+const SHOW_STANDALONE_ROUTING = false;
+type AppMode = "projects" | "topology" | "groups" | "validation" | "operations" | "routing" | "workforce" | "progress";
 type ChangeOrderCableStatus = "red" | "yellow" | "cyan" | "replaced";
 type CenterViewMode = "cabinet_map" | "port_layout";
 type CableDetailPageLoader = (offset: number, limit: number) => Promise<CableDetailResponse>;
@@ -80,12 +92,16 @@ export type SelectionGesture = {
 export function App() {
   const { locale, setLocale, t } = useI18n();
   const [mode, setMode] = useState<AppMode>("topology");
+  const [progressSelection, setProgressSelection] = useState<CableProgressSelection | null>(null);
   const [dataHall, setDataHall] = useState("DH1");
   const [showConceptualRoutes, setShowConceptualRoutes] = useState(false);
   const [routingInspectorHost, setRoutingInspectorHost] = useState<HTMLDivElement | null>(null);
   const [pathwayInspectorHost, setPathwayInspectorHost] = useState<HTMLDivElement | null>(null);
   const [routingInspectorActive, setRoutingInspectorActive] = useState(false);
   const [pathwayInspectorActive, setPathwayInspectorActive] = useState(false);
+  // The selected tab owns its side panels even when the route map stays enabled.
+  const showRoutingInspector = mode === "topology" && showConceptualRoutes && routingInspectorActive;
+  const showPathwayInspector = mode === "topology" && showConceptualRoutes && pathwayInspectorActive;
   const [cabinets, setCabinets] = useState<CabinetLayoutItem[]>([]);
   const [selectedCabinetUid, setSelectedCabinetUid] = useState<string | null>(null);
   const [selectedCabinetUids, setSelectedCabinetUids] = useState<string[]>([]);
@@ -128,6 +144,7 @@ export function App() {
   const [isCreatingFromCableGroup, setIsCreatingFromCableGroup] = useState(false);
   const [isCreatingMissingCableGroups, setIsCreatingMissingCableGroups] = useState(false);
   const [sourceUpdateOperations, setSourceUpdateOperations] = useState<Operation[]>([]);
+  const [fdpCabinets, setFdpCabinets] = useState<CabinetLayoutItem[]>([]);
   const [selectedChangeOrderNumbers, setSelectedChangeOrderNumbers] = useState<number[]>([]);
   const [pendingSaveCount, setPendingSaveCount] = useState(0);
   const [lastSavedVersion, setLastSavedVersion] = useState<number | null>(null);
@@ -147,6 +164,11 @@ export function App() {
   const cableDetailRequestRef = useRef(0);
   const lastSeenOperationIdRef = useRef<number | null>(null);
   const isPollingOperationsRef = useRef(false);
+  const pollOperationsRef = useRef<() => void>(() => {});
+  pollOperationsRef.current = pollOperations;
+  const topologyProgressRefreshRef = useRef(false);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const canEdit = currentUser?.role === "manager" || currentUser?.role === "editor";
   const canManageGroups = currentUser?.role === "manager";
   const selectedProject = useMemo(
@@ -159,6 +181,32 @@ export function App() {
   const isProjectTopologyReady = Boolean(
     selectedProjectUid && selectedProject && dataHalls.includes(dataHall),
   );
+  const fdpRackLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const cabinet of [...fdpCabinets, ...cabinets]) {
+      if (cabinet.category !== "FDP" || !cabinet.rack_tag) continue;
+      const position = cabinet.fdp_nearest_rack_id ?? cabinet.cabinet_id;
+      labels.set(cabinet.cabinet_uid, `${cabinet.rack_tag} (${cabinet.data_hall_id}:${position})`);
+    }
+    return labels;
+  }, [fdpCabinets, cabinets]);
+
+  useEffect(() => {
+    setProgressSelection(null);
+  }, [selectedProjectUid, dataHall, mode, selectedCabinetUids, showConceptualRoutes]);
+
+  useEffect(() => {
+    if (!selectedProjectUid || !isProjectTopologyAvailable) return;
+    const controller = new AbortController();
+    fetchCabinetLayout(undefined, controller.signal, "FDP")
+      .then((racks) => {
+        if (!controller.signal.aborted) setFdpCabinets(racks);
+      })
+      .catch(() => {
+        // The current hall's layout can still supply local FDP labels.
+      });
+    return () => controller.abort();
+  }, [selectedProjectUid, isProjectTopologyAvailable]);
 
   useEffect(() => {
     fetchCurrentUser()
@@ -324,13 +372,14 @@ export function App() {
   }, [selectedDeviceUids]);
 
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser || !selectedProject?.uid) {
       setIsEntityGroupDataLoading(true);
       return;
     }
     let cancelled = false;
     setIsEntityGroupDataLoading(true);
-    Promise.allSettled([fetchCableSourceGroups(), fetchEntityGroups("cable")])
+    setActiveEntityGroupUid(null); setSelectedEntityGroupUids([]); setEntityGroups([]);
+    Promise.allSettled([fetchCableSourceGroups(selectedProject.uid), fetchEntityGroups("cable", selectedProject.uid)])
       .then(([sourceGroupsResult, groupsResult]) => {
         if (cancelled) return;
         if (sourceGroupsResult.status === "fulfilled") {
@@ -357,7 +406,19 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser]);
+  }, [currentUser, selectedProject?.uid]);
+
+  useEffect(() => {
+    if (!currentUser || !selectedProject?.uid || !entityGroups.some(group => cableGroupDefinition(group)?.auto_update)) return;
+    const controller = new AbortController();
+    const projectUid = selectedProject.uid;
+    const timer = setInterval(() => {
+      fetchEntityGroups("cable", projectUid).then(groups => {
+        if (!controller.signal.aborted) setEntityGroups(groups);
+      }).catch(() => { /* Keep the current groups visible until the next refresh. */ });
+    }, 30_000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [currentUser, selectedProject?.uid, entityGroups.some(group => cableGroupDefinition(group)?.auto_update)]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -389,7 +450,11 @@ export function App() {
     }
     let cancelled = false;
     setIsGroupCableDetailLoading(true);
-    Promise.all(selectedEntityGroupUids.map(fetchEntityGroupCables))
+    const manualGroupUids = selectedEntityGroupUids.filter((uid) => {
+      const group = entityGroups.find((candidate) => candidate.uid === uid);
+      return group && !isTrackerWorkGroup(group);
+    });
+    Promise.all(manualGroupUids.map((uid) => fetchEntityGroupCables(uid)))
       .then((details) => {
         if (!cancelled) setGroupCableDetails(details);
       })
@@ -402,7 +467,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [mode, selectedEntityGroupUids]);
+  }, [mode, selectedEntityGroupUids, entityGroups]);
 
   useEffect(() => {
     if (mode !== "operations") return;
@@ -423,7 +488,7 @@ export function App() {
       });
 
     intervalId = window.setInterval(() => {
-      pollOperations();
+      pollOperationsRef.current();
     }, OPERATION_POLL_INTERVAL_MS);
 
     return () => {
@@ -431,6 +496,13 @@ export function App() {
       if (intervalId != null) window.clearInterval(intervalId);
     };
   }, []);
+
+  useEffect(() => {
+    if (topologyProgressRefreshRef.current && ["topology", "groups", "routing"].includes(mode)) {
+      topologyProgressRefreshRef.current = false;
+      refreshTopologyContext();
+    }
+  }, [mode]);
 
   const selectedCabinetDetailRows = useMemo(() => {
     const byUid = new Map<string, CabinetConnectionSummaryResponse>();
@@ -462,6 +534,8 @@ export function App() {
     () => selectedEntityGroupUids.map((uid) => entityGroups.find((group) => group.uid === uid)).filter((group): group is EntityGroupRecord => Boolean(group)),
     [entityGroups, selectedEntityGroupUids],
   );
+  const canEditSelectedGroups = mode === "groups" && canManageGroups && selectedEntityGroups.length > 0 &&
+    selectedEntityGroups.every((group) => !isTrackerWorkGroup(group));
   const selectedGroupCableMemberCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const group of selectedEntityGroups) {
@@ -671,18 +745,48 @@ export function App() {
     setCenterViewMode("cabinet_map");
   }
 
-  function viewConnectionCables(routes: CabinetCableRoute[]) {
+  function viewConnectionCables(routes: CabinetCableRoute[], cableType?: string) {
     if (!routes.length) return;
     const sourceLabel = routes.length === 1 ? routes[0].sourceCabinetUid : `${routes.length} cabinet routes`;
     const targetUids = [...new Set(routes.map((route) => route.targetCabinetUid))];
     const targetLabel = targetUids.length === 1 ? targetUids[0] : `${targetUids.length} peer cabinets`;
     openCableDetail(
-      { source: sourceLabel, target: targetLabel },
+      { source: fdpRackLabels.get(sourceLabel) ?? sourceLabel, target: (fdpRackLabels.get(targetLabel) ?? targetLabel) + (cableType === undefined ? "" : ` · ${cableType}`) },
       () =>
         Promise.all(
           routes.map((route) => fetchCabinetConnectionCables(route.sourceCabinetUid, route.targetCabinetUid)),
-        ).then((responses) => mergeCabinetCableDetails(sourceLabel, targetLabel, responses)),
+        ).then((responses) => filterCableDetailsByType(mergeCabinetCableDetails(sourceLabel, targetLabel, responses), cableType)),
     );
+  }
+
+  function openSelectionProgress(selection: CableProgressSelection) {
+    closeCableDetail();
+    setProgressSelection(selection);
+  }
+
+  function handleProgressSaved(version: number) {
+    updateOperationCursor(version);
+    setLastSavedVersion(current => Math.max(current ?? 0, version));
+    setLastSavedAt(new Date().toLocaleTimeString());
+    refreshTopologyContext();
+  }
+
+  function viewProgressCables(row: CableProgressRow) {
+    openCableDetail({
+      source: fdpRackLabels.get(row.switch_uid) ?? row.switch_uid,
+      target: fdpRackLabels.get(row.peer_uid) ?? row.peer_tag ?? row.peer_uid,
+    }, async () => {
+      const response = await fetchCabinetConnectionCables(row.switch_uid, row.peer_uid);
+      const cables = response.cables.filter((cable) => {
+        if (cable.cable_type !== row.cable_type || cable.construction_phase !== row.construction_phase ||
+            ["red", "replaced"].includes(cable.change_status ?? "")) return false;
+        if (!row.fdp_face) return true;
+        const prefix = `${row.peer_uid}:`;
+        const panelPort = [cable.a_port_uid, cable.z_port_uid].find((uid) => uid.startsWith(prefix));
+        return panelPort?.match(/-[1-3]([bw])-/i)?.[1].toUpperCase() === row.fdp_face;
+      });
+      return { ...response, cables };
+    });
   }
 
   function viewCabinetChangeOrderCables(cabinetUid: string, changeStatus: ChangeOrderCableStatus) {
@@ -692,21 +796,21 @@ export function App() {
       .map((option) => option.key);
     const selectedLabel = selectedChangeOrderKeys.length ? ` (${selectedChangeOrderKeys.length} COs)` : "";
     openCableDetail(
-      { source: cabinetUid, target: `${statusLabel} change order cables${selectedLabel}` },
+      { source: fdpRackLabels.get(cabinetUid) ?? cabinetUid, target: `${statusLabel} change order cables${selectedLabel}` },
       () => fetchCabinetChangeOrderCables(cabinetUid, changeStatus, selectedChangeOrderKeys),
     );
   }
 
-  function viewDeviceConnectionCables(routes: DeviceCableRoute[]) {
+  function viewDeviceConnectionCables(routes: DeviceCableRoute[], cableType?: string) {
     if (!routes.length) return;
     const sourceLabel = routes.length === 1 ? routes[0].sourceDeviceUid : `${routes.length} device routes`;
     const targetUids = [...new Set(routes.map((route) => route.targetDeviceUid))];
     const targetLabel = targetUids.length === 1 ? targetUids[0] : `${targetUids.length} peer devices`;
     openCableDetail(
-      { source: sourceLabel, target: targetLabel },
+      { source: sourceLabel, target: targetLabel + (cableType === undefined ? "" : ` · ${cableType}`) },
       () =>
         Promise.all(routes.map((route) => fetchDeviceConnectionCables(route.sourceDeviceUid, route.targetDeviceUid))).then(
-          (responses) => mergeDeviceCableDetails(sourceLabel, targetLabel, responses),
+          (responses) => filterCableDetailsByType(mergeDeviceCableDetails(sourceLabel, targetLabel, responses), cableType),
         ),
     );
   }
@@ -723,10 +827,10 @@ export function App() {
   }
 
   function refreshEntityGroups(nextActiveUid?: string | null) {
-    fetchCableSourceGroups()
+    fetchCableSourceGroups(selectedProject?.uid)
       .then(setCableSourceGroups)
       .catch(() => setCableSourceGroups([]));
-    fetchEntityGroups("cable")
+    fetchEntityGroups("cable", selectedProject?.uid)
       .then((groups) => {
         setEntityGroups(groups);
         if (nextActiveUid !== undefined) {
@@ -753,15 +857,12 @@ export function App() {
     setSelectedEntityGroupUids(activeUid ? [activeUid] : []);
   }
 
-  function createCableGroup(name: string, description: string) {
-    if (!canManageGroups || isCreatingFromCableGroup || isCreatingMissingCableGroups) return;
+  async function createCableGroup(payload: SaveEntityGroupPayload) {
+    if (!canManageGroups || isCreatingFromCableGroup || isCreatingMissingCableGroups) throw new Error("Group editing is currently unavailable.");
     setError(null);
-    createEntityGroup({ name, description, entity_type: "cable" })
-      .then((group) => {
-        showCreatedGroupsImmediately([group]);
-        refreshEntityGroups(group.uid);
-      })
-      .catch((requestError: Error) => setError(requestError.message));
+    const group = await createEntityGroup({...payload, project_uid: selectedProject?.uid, entity_type: "cable"});
+    showCreatedGroupsImmediately([group]);
+    refreshEntityGroups(group.uid);
   }
 
   function createCableGroupFromSourceGroup(sourceGroup: string) {
@@ -769,7 +870,7 @@ export function App() {
     setError(null);
     setGroupActionMessage(null);
     setIsCreatingFromCableGroup(true);
-    createEntityGroupFromCableGroup(sourceGroup)
+    createEntityGroupFromCableGroup(sourceGroup, selectedProject?.uid)
       .then((group) => {
         showCreatedGroupsImmediately([group]);
         setGroupActionMessage(`Created ${group.name} with ${group.member_count} cables from GROUP ${sourceGroup}.`);
@@ -784,7 +885,7 @@ export function App() {
     setError(null);
     setGroupActionMessage(null);
     setIsCreatingMissingCableGroups(true);
-    Promise.all(sourceGroups.map(createEntityGroupFromCableGroup))
+    Promise.all(sourceGroups.map(source => createEntityGroupFromCableGroup(source, selectedProject?.uid)))
       .then((groups) => {
         showCreatedGroupsImmediately(groups);
         const cableCount = groups.reduce((total, group) => total + group.member_count, 0);
@@ -795,12 +896,11 @@ export function App() {
       .finally(() => setIsCreatingMissingCableGroups(false));
   }
 
-  function updateCableGroup(groupUid: string, payload: { name?: string; description?: string; member_uids?: string[] }) {
-    if (!canManageGroups) return;
+  async function updateCableGroup(groupUid: string, payload: UpdateEntityGroupPayload) {
+    if (!canManageGroups) throw new Error("Group editing is currently unavailable.");
     setError(null);
-    updateEntityGroup(groupUid, payload)
-      .then((group) => refreshEntityGroups(group.uid))
-      .catch((requestError: Error) => setError(requestError.message));
+    const group = await updateEntityGroup(groupUid, payload);
+    setEntityGroups(current => current.map(row => row.uid === group.uid ? group : row));
   }
 
   function removeCableGroup(groupUid: string) {
@@ -821,7 +921,7 @@ export function App() {
   function clearEntityGroupSelection() {
     setActiveEntityGroupUid(null);
     setSelectedEntityGroupUids([]);
-    clearSelection();
+    closeCableDetail();
   }
 
   function selectEntityGroup(groupUid: string, gesture: SelectionGesture) {
@@ -845,7 +945,7 @@ export function App() {
   }
 
   function toggleCableMembershipForSelectedGroups(cableUid: string) {
-    if (!selectedEntityGroups.length || !canManageGroups) return;
+    if (!canEditSelectedGroups) return;
     const currentMembershipCount = selectedGroupCableMemberCounts.get(cableUid) ?? 0;
     setError(null);
     setGroupActionMessage(null);
@@ -857,9 +957,7 @@ export function App() {
           const hasCable = group.members.some((member) => member.entity_type === "cable" && member.entity_uid === cableUid);
           if (!hasCable) return Promise.resolve(group);
           removedMemberships += 1;
-          return updateEntityGroup(group.uid, {
-            member_uids: group.members.map((member) => member.entity_uid).filter((uid) => uid !== cableUid),
-          });
+          return removeEntityGroupMembers(group.uid, [cableUid]);
         }),
       )
         .then(() => {
@@ -890,7 +988,7 @@ export function App() {
       .catch((requestError: Error) => setError(requestError.message));
   }
   function applySelectedCablesToActiveGroup() {
-    if (!selectedEntityGroups.length || !selectedCableUids.length || !canManageGroups) return;
+    if (!canEditSelectedGroups || !selectedCableUids.length) return;
     const selectedUids = [...selectedCableUids];
     setError(null);
     setGroupActionMessage(null);
@@ -902,9 +1000,7 @@ export function App() {
         const existingSelected = group.members.filter((member) => member.entity_type === "cable" && removeSet.has(member.entity_uid));
         removedMemberships += existingSelected.length;
         if (!existingSelected.length) return Promise.resolve(group);
-        return updateEntityGroup(group.uid, {
-          member_uids: group.members.map((member) => member.entity_uid).filter((uid) => !removeSet.has(uid)),
-        });
+        return removeEntityGroupMembers(group.uid, existingSelected.map(member => member.entity_uid));
       });
       Promise.all(updates)
         .then(() => {
@@ -936,8 +1032,14 @@ export function App() {
       })
       .catch((requestError: Error) => setError(requestError.message));
   }
-  function viewActiveGroupCables() {
-    const cableGroups = selectedEntityGroups.filter((group) => group.entity_type === "cable");
+  function viewActiveGroupCables(groupUid?: string) {
+    const tracker = selectedEntityGroups.find((group) => group.uid === groupUid && isTrackerWorkGroup(group));
+    if (tracker) {
+      const loadPage: CableDetailPageLoader = (offset, limit) => fetchEntityGroupCables(tracker.uid, { offset, limit });
+      openCableDetail({ source: tracker.name, target: "Group cables" }, () => loadPage(0, 25), loadPage);
+      return;
+    }
+    const cableGroups = selectedEntityGroups.filter((group) => group.entity_type === "cable" && !isTrackerWorkGroup(group));
     if (!cableGroups.length) return;
     const sourceLabel = cableGroups.length === 1 ? cableGroups[0].name : `${cableGroups.length} groups`;
     openCableDetail(
@@ -1061,6 +1163,10 @@ export function App() {
     cabinetConnectionSummaryRequestCacheRef.current = {};
     dataHallCableSummaryCacheRef.current = {};
     deviceDetailCacheRef.current = {};
+    if (modeRef.current === "progress") {
+      topologyProgressRefreshRef.current = true;
+      return;
+    }
     if (selectedCabinetUid) {
       loadCabinetDetail(selectedCabinetUid)
         .then(setDetail)
@@ -1127,6 +1233,7 @@ export function App() {
   function selectProject(projectUid: string) {
     const nextProject = projectCatalog?.projects.find((project) => project.uid === projectUid);
     setSelectedProjectUid(projectUid);
+    if (projectUid !== selectedProjectUid) setFdpCabinets([]);
     const nextDataHall = nextProject?.data_halls[0] ?? FALLBACK_DATA_HALLS[0];
     setDataHall(nextDataHall);
     clearSelection();
@@ -1345,6 +1452,7 @@ export function App() {
     isPollingOperationsRef.current = true;
     fetchOperations(100, after)
       .then((nextOperations) => {
+        if (nextOperations.version <= (lastSeenOperationIdRef.current ?? 0)) return;
         if (!nextOperations.operations.length) {
           updateOperationCursor(nextOperations.version);
           return;
@@ -1469,12 +1577,40 @@ export function App() {
     }
   }
 
+  const cableOverlay = (
+    <CableDetailOverlay
+      cableDetail={cableDetail}
+      isLoading={isCableDetailLoading}
+      routeLabel={cableDetailRoute}
+      selectedCableUid={selectedCableUid}
+      selectedCableUids={selectedCableUidSet}
+      selectionMode={selectionMode}
+      canEdit={canEdit}
+      expectedVersion={operationCursorVersion}
+      topologyEnums={topologyEnums}
+      onClose={closeCableDetail}
+      onPageRequest={cableDetailPageLoader ? requestCableDetailPage : undefined}
+      onSelectCable={(cable, gesture) => selectCable(cable.uid, gesture)}
+      onSelectCableRange={selectCableRange}
+      onSetCableSelection={setCableSelection}
+      onCableUpdated={handleOperationResponse}
+      selectorLabel={mode === "groups" && selectedEntityGroups.length > 0 ? selectedEntityGroups.length === 1 ? `Selecting cables for ${activeEntityGroup?.name ?? "active group"}` : `Selecting cables for ${selectedEntityGroups.length} groups` : null}
+      selectorMessage={mode === "groups" ? groupActionMessage : null}
+      groupMemberCounts={mode === "groups" ? selectedGroupCableMemberCounts : undefined}
+      selectedGroupCount={mode === "groups" ? selectedEntityGroups.length : 0}
+      onAddSelectedToGroup={canEditSelectedGroups ? applySelectedCablesToActiveGroup : undefined}
+      onToggleGroupMembership={canEditSelectedGroups ? toggleCableMembershipForSelectedGroups : undefined}
+      canAddSelectedToGroup={canEditSelectedGroups && selectedCableUids.length > 0}
+    />
+  );
+
   return (
-    <main className={`app-shell selection-mode-${selectionMode}`}>
+    <FdpRackLabels.Provider value={fdpRackLabels}>
+    <main className={`app-shell selection-mode-${selectionMode} app-mode-${mode}`}>
       <header className="topbar">
         <div>
           <span className="eyebrow">{t("app.name")}</span>
-          <h1>{mode === "projects" ? "Select Project" : mode === "groups" ? "Entity Groups" : mode === "routing" ? "Pathway Routing" : mode === "topology" ? t("app.topologyTitle") : mode === "operations" ? "Operation Log" : t("app.validationTitle")}</h1>
+          <h1>{mode === "progress" ? t("progress.title") : mode === "workforce" ? "HR & Crew Management" : mode === "projects" ? "Select Project" : mode === "groups" ? "Entity Groups" : mode === "routing" ? "Pathway Routing" : mode === "topology" ? t("app.topologyTitle") : mode === "operations" ? "Operation Log" : t("app.validationTitle")}</h1>
         </div>
         <div className="topbar-controls" role="group" aria-label="Application controls" tabIndex={0}>
           <button className="project-select-button" onClick={() => setMode("projects")} type="button">
@@ -1485,17 +1621,23 @@ export function App() {
             <button className={mode === "topology" ? "is-active" : ""} onClick={() => setMode("topology")}>
               {t("view.topology")}
             </button>
+            <button className={mode === "progress" ? "is-active" : ""} onClick={() => { closeCableDetail(); setError(null); setMode("progress"); }}>
+              {t("progress.tab")}
+            </button>
             <button className={mode === "groups" ? "is-active" : ""} onClick={() => setMode("groups")}>
               Groups
             </button>
-            <button className={mode === "routing" ? "is-active" : ""} onClick={() => setMode("routing")}>
+            {SHOW_STANDALONE_ROUTING && <button className={mode === "routing" ? "is-active" : ""} onClick={() => setMode("routing")}>
               Routing
-            </button>
+            </button>}
             <button className={mode === "validation" ? "is-active" : ""} onClick={() => setMode("validation")}>
               {t("view.validation")}
             </button>
             <button className={mode === "operations" ? "is-active" : ""} onClick={() => setMode("operations")}>
               Operations
+            </button>
+            <button className={mode === "workforce" ? "is-active" : ""} onClick={() => setMode("workforce")}>
+              Workforce
             </button>
           </div>
           <label className="settings-control">
@@ -1531,7 +1673,7 @@ export function App() {
         </div>
       </header>
 
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error && mode !== "workforce" ? <div className="error-banner">{error}</div> : null}
 
       {mode === "projects" ? (
         projectCatalog ? (
@@ -1543,14 +1685,25 @@ export function App() {
         ) : (
           <section className="project-page loading-pane">Loading projects</section>
         )
-      ) : mode === "routing" ? (
+      ) : mode === "workforce" ? (
+        <Suspense fallback={<section className="wf-page">Loading workforce…</section>}><WorkforcePage key={selectedProject?.uid ?? "LBB01"} project={selectedProject?.uid ?? "LBB01"} user={currentUser} /></Suspense>
+      ) : mode === "progress" ? (
+        <>
+          {selectedProject && currentUser && <Suspense fallback={<section className="loading-pane">{t("progress.loading")}</section>}>
+            <CableProgressPage key={selectedProject.uid + ":" + (currentUser?.uid ?? "")} project={selectedProject.uid}
+              cacheUser={currentUser?.uid ?? ""} revision={lastSavedVersion} onOpenPair={viewProgressCables}
+              canEdit={canEdit} canManage={currentUser?.role === "manager"} onSaved={handleProgressSaved} />
+          </Suspense>}
+          {cableOverlay}
+        </>
+      ) : SHOW_STANDALONE_ROUTING && mode === "routing" ? (
         <RoutingPage project={selectedProject?.uid ?? "LBB01"} building={selectedProject?.building_id ?? "A"} hall={dataHall} canManage={canManageGroups} />
       ) : mode === "validation" ? (
         <ValidationView canValidate={currentUser?.role === "manager"} onJumpToDevice={jumpToDevice} onJumpToPort={jumpToPort} />
       ) : mode === "operations" ? (
         <OperationDebugView initialOperationList={operationList} />
       ) : (
-        <div className={`workspace ${pathwayInspectorActive ? "routing-inspecting" : ""}`}>
+        <div className={`workspace ${showPathwayInspector ? "routing-inspecting" : ""}`}>
           {!isProjectTopologyAvailable ? (
             <section className="side-pane unavailable-side-pane">
               <span className="eyebrow">Project Status</span>
@@ -1568,10 +1721,12 @@ export function App() {
             </section>
           ) : mode === "groups" ? (
             <EntityGroupsPanel
+              projectUid={selectedProject?.uid ?? "LBB01"}
               groups={entityGroups}
               activeGroupUid={activeEntityGroupUid}
               selectedGroupUids={selectedEntityGroupUids}
               selectedCableUids={selectedCableUids}
+              mapSelectedRackUids={selectedCabinetUids}
               selectionMode={selectionMode}
               canManage={canManageGroups}
               cableSourceGroups={cableSourceGroups}
@@ -1602,6 +1757,12 @@ export function App() {
               connectedDeviceUids={connectedDeviceUids}
               onSelectDevice={selectDeviceWithGesture}
               onViewPortLayout={viewPortLayout}
+              onViewProgress={selectedCabinetUids.length ? () => openSelectionProgress({
+                title: selectedCabinetUids.length > 1
+                  ? t("progress.selectedRacks", { count: selectedCabinetUids.length })
+                  : fdpRackLabels.get(selectedCabinetUids[0]) ?? selectedCabinetUids[0],
+                cabinet_uids: selectedCabinetUids,
+              }) : undefined}
               onViewDeviceCables={viewDeviceConnectionCables}
               activePortLayoutDeviceUid={centerViewMode === "port_layout" ? selectedDeviceUid : null}
               onShowCabinetMap={() => setCenterViewMode("cabinet_map")}
@@ -1615,7 +1776,7 @@ export function App() {
               onViewChangeOrderCables={viewCabinetChangeOrderCables}
             />
           )}
-          <div ref={setPathwayInspectorHost} className="routing-left-host" hidden={!pathwayInspectorActive} />
+          <div ref={setPathwayInspectorHost} className="routing-left-host" hidden={!showPathwayInspector} />
           {!isProjectTopologyAvailable ? (
             <ProjectUnavailablePane project={selectedProject} />
           ) : isLoading && !showConceptualRoutes ? (
@@ -1646,7 +1807,8 @@ export function App() {
                   canManage={canManageGroups}
                   project={selectedProject?.uid ?? "LBB01"}
                   building={selectedProject?.building_id ?? "A"}
-                  onOpenRouting={() => setMode("routing")}
+                  onOpenRouting={SHOW_STANDALONE_ROUTING ? () => setMode("routing") : undefined}
+                  onViewProgress={openSelectionProgress}
                   showRoutes={showConceptualRoutes}
                   onShowRoutesChange={setShowConceptualRoutes}
                   cabinets={cabinets}
@@ -1681,35 +1843,16 @@ export function App() {
                   onChangeOrderSelectionChange={setSelectedChangeOrderNumbers}
                 />
               )}
-              <CableDetailOverlay
-                cableDetail={cableDetail}
-                isLoading={isCableDetailLoading}
-                routeLabel={cableDetailRoute}
-                selectedCableUid={selectedCableUid}
-                selectedCableUids={selectedCableUidSet}
-                selectionMode={selectionMode}
-                canEdit={canEdit}
-                expectedVersion={operationCursorVersion}
-                topologyEnums={topologyEnums}
-                onClose={closeCableDetail}
-                onPageRequest={cableDetailPageLoader ? requestCableDetailPage : undefined}
-                onSelectCable={(cable, gesture) => selectCable(cable.uid, gesture)}
-                onSelectCableRange={selectCableRange}
-                onSetCableSelection={setCableSelection}
-                onCableUpdated={handleOperationResponse}
-                selectorLabel={mode === "groups" && selectedEntityGroups.length > 0 ? selectedEntityGroups.length === 1 ? `Selecting cables for ${activeEntityGroup?.name ?? "active group"}` : `Selecting cables for ${selectedEntityGroups.length} groups` : null}
-                selectorMessage={mode === "groups" ? groupActionMessage : null}
-                groupMemberCounts={mode === "groups" ? selectedGroupCableMemberCounts : undefined}
-                selectedGroupCount={mode === "groups" ? selectedEntityGroups.length : 0}
-                onAddSelectedToGroup={canManageGroups && selectedEntityGroups.length > 0 ? applySelectedCablesToActiveGroup : undefined}
-                onToggleGroupMembership={canManageGroups && selectedEntityGroups.length > 0 ? toggleCableMembershipForSelectedGroups : undefined}
-                canAddSelectedToGroup={canManageGroups && selectedEntityGroups.length > 0 && selectedCableUids.length > 0}
-              />
+              {cableOverlay}
+              {progressSelection && selectedProject && <SelectionProgressDashboard
+                project={selectedProject.uid} selection={progressSelection} revision={lastSavedVersion}
+                canEdit={canEdit} onSaved={handleProgressSaved}
+                onClose={() => setProgressSelection(null)} />}
             </div>
           )}
           <div className="routing-right-slot">
-            <div ref={setRoutingInspectorHost} className="routing-inspector-host" hidden={!routingInspectorActive} />
-            <div className="routing-connections-slot" hidden={routingInspectorActive}>
+            <div ref={setRoutingInspectorHost} className="routing-inspector-host" hidden={!showRoutingInspector} />
+            <div className="routing-connections-slot" hidden={showRoutingInspector}>
           {!isProjectTopologyAvailable ? (
             <section className="side-pane unavailable-side-pane">
               <span className="eyebrow">Database</span>
@@ -1731,6 +1874,7 @@ export function App() {
           ) : (
             <CabinetConnectionsPanel
               detail={detail}
+              fdpRackLabels={fdpRackLabels}
               selectedCabinetDetails={selectedCabinetDetails}
               deviceDetail={deviceDetail}
               selectedDeviceDetails={selectedDeviceDetails}
@@ -1739,7 +1883,7 @@ export function App() {
               onViewDeviceCables={viewDeviceConnectionCables}
               onViewDataHallCables={viewDataHallCables}
               headingOverride={mode === "groups" && selectedCabinetUids.length > 0 ? `${selectedCabinetUids.length} selected ${selectedCabinetUids.length === 1 ? "cabinet" : "cabinets"}` : null}
-              guidance={mode === "groups" && selectedCabinetUids.length > 0 && canManageGroups && activeEntityGroup && selectedEntityGroupUids.length === 1 ? `Open a cable list from these cabinets, select candidate cables, then use Add selected to add members to ${activeEntityGroup.name}.` : null}
+              guidance={canEditSelectedGroups && selectedCabinetUids.length > 0 && activeEntityGroup && selectedEntityGroupUids.length === 1 ? `Open a cable list from these cabinets, select candidate cables, then use Add selected to add members to ${activeEntityGroup.name}.` : null}
             />
           )}
             </div>
@@ -1747,6 +1891,7 @@ export function App() {
         </div>
       )}
     </main>
+    </FdpRackLabels.Provider>
   );
 }
 

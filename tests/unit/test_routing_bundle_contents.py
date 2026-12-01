@@ -64,6 +64,54 @@ class BundleContentsTests(unittest.TestCase):
         self.assertEqual(graph_before,derive_graph(self.data_now()).model_dump())
         self.assertEqual({c['uid'] for c in placement_cables(self.session,self.uid,self.placement['uid'])['cables']},{'c1','c2','c3'})
 
+    def test_nested_recipe_round_trips_and_uses_actual_single_pair_membership(self):
+        units=[dict(kind='CABLE_LIST',cable_uids=['c1'],layer=1,position=1),
+               dict(kind='CABLE_LIST',cable_uids=['c2'],layer=2,position=1),
+               dict(kind='CABLE_LIST',cable_uids=['c3'],layer=1,position=2)]
+        recipe=dict(inner=dict(columns=1,layers=2),pairs_across=2,pair_order='ROW_DISTANCE',
+                    overrides=[dict(cabinet_uids=['cab31','cab21'],columns=1,layers=1)])
+        before=derive_graph(self.data_now()).model_dump()
+        saved=self.put(units,pair_grid=recipe)
+        self.assertEqual(saved['pair_grid']['overrides'][0]['cabinet_uids'],['cab21','cab31'])
+        self.assertEqual(self.view('START')['pair_grid'],saved['pair_grid'])
+        first,second=[u for u in saved['units'] if u['cable_uids'] in (['c1'],['c2'])]
+        self.assertEqual(first['rack_pair'],second['rack_pair'])  # Reverse cable directions are the same pair.
+        self.assertEqual(first['rack_pair']['label'],'001 ↔ 011')
+        self.assertEqual({c['uid'] for c in unit_cables(self.session,self.uid,self.placement['uid'],'START',second['unit_uid'])['cables']},{'c2'})
+        self.assertEqual(derive_graph(self.data_now()).model_dump(),before)
+        mixed_units=[dict(kind='CABLE_LIST',cable_uids=['c1','c3'],layer=1,position=1)]
+        with self.assertRaisesRegex(config.RoutingConfigurationError,'one rack pair'):
+            self.put(mixed_units,end='END',pair_grid=recipe)
+        mixed=self.put(mixed_units,end='END')
+        self.assertIsNone(mixed['units'][0]['rack_pair'])
+        self.assertIsNone(mixed['pair_grid'])
+        self.assertEqual(self.view()['pair_grid'],saved['pair_grid'])
+        self.assertTrue(all('pair_grid' not in row for row in self.data_now()['bundle_contents']))
+
+    def test_duplicate_or_degenerate_pair_overrides_are_rejected(self):
+        for pairs in ([['a','a']], [['a','b'],['b','a']]):
+            with self.subTest(pairs=pairs), self.assertRaises(ValidationError):
+                BundleContentsInput(expected_version='v',pair_grid=dict(overrides=[dict(cabinet_uids=pair) for pair in pairs]))
+
+    def test_type_rules_can_coexist_with_unrelated_mixed_inventory(self):
+        typed = dict(kind='CABLE_LIST', cable_uids=['c1'], layer=1, position=1)
+        mixed = dict(kind='CABLE_LIST', cable_uids=['c2', 'c3'], layer=1, position=2)
+        rule = dict(cable_type='MPO12-SMF', rules=dict(pairs_across=1))
+        saved = self.put([typed, mixed], pair_grid=dict(cable_types=[rule]))
+        self.assertEqual(saved['pair_grid']['cable_types'][0]['rules']['pairs_across'], 1)
+        self.assertEqual(self.view('START')['pair_grid'], saved['pair_grid'])
+        self.assertEqual([unit['inventory_cable_type'] for unit in saved['units']], ['MPO12-SMF', None])
+        with self.assertRaisesRegex(ValidationError, 'only one arrangement rule'):
+            BundleContentsInput(expected_version='v', pair_grid=dict(cable_types=[rule, rule]))
+
+    def test_split_box_and_its_rules_round_trip(self):
+        units = [dict(kind='CABLE_LIST', cable_uids=['c1'], layer=1, position=1),
+                 dict(kind='CABLE_LIST', cable_uids=['c2'], layer=1, position=4, section_box=2)]
+        rules = [dict(cable_type='MPO12-SMF', box=box, rules=dict(pairs_across=box)) for box in (1, 2)]
+        saved = self.put(units, pair_grid=dict(cable_types=rules))
+        self.assertEqual([unit['section_box'] for unit in saved['units']], [None, 2])
+        self.assertEqual([entry['box'] for entry in self.view('START')['pair_grid']['cable_types']], [1, 2])
+
     def test_endpoint_overrides_and_connection_continuity_use_actual_members(self):
         self.put([self.pair,self.single])
         self.assertTrue(self.view('END')['inherited'])

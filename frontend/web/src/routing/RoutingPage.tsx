@@ -6,6 +6,7 @@ import { RoutingSchematic } from "./RoutingSchematic";
 import { RoutingDetails } from "./RoutingDetails";
 import { RoutingConfiguration } from "./RoutingConfiguration";
 import { TierVisibility } from "./TierVisibility";
+import { SectionCalloutHost } from "./sectionCalloutHost";
 import type { GraphNode, RoutePreview, Selection, Tier } from "./types";
 import "./routing.css";
 
@@ -13,6 +14,7 @@ export function RoutingPage({ project, building, hall, canManage }: { project: s
   const physicalHall = physicalHallCode(project, hall);
   const { data, graph, loading, busy, error, mutate, initialize, reload } = useRoutingLayout(project, building, physicalHall);
   const [tiers, setTiers] = useState(new Set<Tier>([1, 2, 3]));
+  const [calloutHost, setCalloutHost] = useState<HTMLDivElement | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
   const [configure, setConfigure] = useState(false);
   const [routeMode, setRouteMode] = useState(false);
@@ -44,7 +46,7 @@ export function RoutingPage({ project, building, hall, canManage }: { project: s
     else void findRoute(node.id);
   }
   const hiddenRouteTiers = preview && preview.nodes.some(n => !tiers.has(n.tier));
-  return <section className="routing-page">
+  return <SectionCalloutHost.Provider value={calloutHost}><section className="routing-page">
     <div className="routing-heading"><div><span className="eyebrow">Technician routing schematic</span><h2>{project} · {physicalHall}</h2><p>Cold-aisle routes, passage tiers, section gaps and physical openings.</p></div>
       <div className="routing-actions"><button onClick={() => void reload()} disabled={loading || busy}>Refresh</button>{canManage && data && <button className={configure ? "is-active" : ""} onClick={() => { setConfigure(!configure); setSelection(null); }}>Configure routing</button>}</div>
     </div>
@@ -56,7 +58,7 @@ export function RoutingPage({ project, building, hall, canManage }: { project: s
       </div>
       {!graph.nodes.length && <p className="routing-notice">Pathway tiers are unconfigured. Select Configure routing to enable confirmed tiers and choose ladder rack or basket tray.</p>}
       <div className="routing-workspace">
-        <div className="routing-main">
+        <div ref={setCalloutHost} className="routing-main pair-grid-callout-anchor">
           <RoutingSchematic key={data.layout.uid} data={data} graph={graph} tiers={tiers} selection={selection} onSelect={setSelection} onNode={chooseNode} preview={preview} start={start} routeMode={routeMode} />
           {routeMode && <section className="routing-preview" aria-label="Route preview results">
             <h3>Route preview</h3><p>{routing ? "Finding a configured pathway…" : !start ? "Select a start graph node, then a destination." : !preview ? "Select a destination graph node." : "Highlighted route follows the instructions below."}</p>
@@ -67,12 +69,12 @@ export function RoutingPage({ project, building, hall, canManage }: { project: s
             {routeError && <p className="routing-error" role="alert">{routeError}</p>}
             {preview && <><div className="routing-result-metrics"><strong>Vertical transitions: {preview.vertical_transition_count}</strong><strong>Planar pathway length: {formatInches(preview.planar_length_in)}</strong></div><ol>{preview.steps.map((step, i) => <li key={i}>{step}</li>)}</ol><p>Vertical openings used: {preview.vertical_opening_labels.join(", ") || "None"}</p>{hiddenRouteTiers && <button onClick={() => setTiers(new Set([...tiers, ...preview.nodes.map(n => n.tier)]))}>Show all tiers used by this route</button>}</>}
           </section>}
-          <details className="routing-assumptions"><summary>V1 schematic assumptions</summary><ul><li>NORTH / SOUTH currently use measured 34-in widths; nominal 36-in widths may be confirmed later.</li><li>Cold-route envelopes default to immediately adjacent to each cabinet's cold face. Placement is schematic and configurable.</li><li>Section-gap routes default to the midpoint of the extra 18-ft gap; DERIVED stations are schematic.</li><li>Tier elevations are unknown. Planar pathway length excludes vertical distance, drops and slack.</li></ul></details>
+          <details className="routing-assumptions"><summary>V1 schematic assumptions</summary><ul><li>NORTH / SOUTH currently use measured 34-in widths; nominal 36-in widths may be confirmed later.</li><li>Cold-route envelopes default to immediately adjacent to each cabinet's cold face. Placement is schematic and configurable.</li><li>Section-gap routes default to the midpoint of the extra {formatInches(data.layout.section_extra_gap_in)} spacing; DERIVED stations are schematic.</li><li>Tier elevations are unknown. Planar pathway length excludes vertical distance, drops and slack.</li></ul></details>
         </div>
         <aside className="routing-side" aria-label="Routing details and configuration">
           {selection ? <><button className="routing-back" onClick={() => setSelection(null)}>Close selection</button><RoutingDetails data={data} graph={graph} selection={selection} onSelect={setSelection} canManage={canManage} busy={busy} mutate={mutate} /></> : configure && canManage ? <RoutingConfiguration data={data} disabled={busy} mutate={mutate} onSelect={setSelection} /> : <RoutingDetails data={data} graph={graph} selection={null} onSelect={setSelection} canManage={canManage} busy={busy} mutate={mutate} />}
         </aside>
       </div>
     </>}
-  </section>;
+  </section></SectionCalloutHost.Provider>;
 }

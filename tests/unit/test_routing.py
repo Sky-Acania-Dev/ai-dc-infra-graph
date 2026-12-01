@@ -243,16 +243,22 @@ class RoutingTests(unittest.TestCase):
 
     def test_sections_parallel_sides_and_empty_sections(self):
         geometry = self.data['geometry']
-        self.assertEqual(geometry['module_end_in'], 40 * 264 + 4 * 216)
+        self.assertEqual(geometry['module_end_in'], 40 * 264 + 4 * 120)
         self.assertEqual(len(geometry['gaps']), 4)
-        self.assertTrue(all(g['end_in'] - g['start_in'] == 216 for g in geometry['gaps']))
+        self.assertTrue(all(g['end_in'] - g['start_in'] == 120 for g in geometry['gaps']))
+        north = next(b['uid'] for b in self.data['bands'] if b['code'] == 'NORTH_FIELD')
+        pairs = sorted((p for p in geometry['row_pairs'] if p['row_field_band_uid'] == north), key=lambda p: p['start_in'])
+        spacings = [b['hot_aisle_start_in'] - a['hot_aisle_start_in'] for a, b in zip(pairs, pairs[1:])]
+        self.assertEqual(spacings.count(384), 4)
+        self.assertEqual(spacings.count(264), 35)
+        self.assertEqual(sorted(g['center_in'] for g in geometry['gaps']), [2172, 4404, 6636, 8868])
         data = copy.deepcopy(self.data)
         data['row_pairs'] = []
         data['cabinet_rows'] = []
         data['cross_routes'] = [r for r in data['cross_routes'] if r['kind'] == 'SECTION_GAP']
         empty = resolve_geometry(data)
-        self.assertEqual([g['center_in'] for g in empty['gaps']], [108, 324, 540, 756])
-        self.assertEqual(empty['module_end_in'], 864)
+        self.assertEqual([g['center_in'] for g in empty['gaps']], [60, 180, 300, 420])
+        self.assertEqual(empty['module_end_in'], 480)
 
     def test_cold_routes_are_adjacent_not_hot(self):
         rows = {r['uid']: r for r in self.data['geometry']['cabinet_rows']}

@@ -1,5 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { filterCableDetailsByType } from "../src/components/cableTypeDetails.ts";
+
+test("clicking a cable type keeps only exact matches and corrects the displayed count", () => {
+  const cables = [
+    {uid: "lc", cable_type: "LC"}, {uid: "lc-duplex", cable_type: "LC UPC Duplex SMF(OS2)"}, {uid: "mpo", cable_type: "MPO"},
+  ];
+  const response = {source_cabinet_uid: "FDP-A1", target_cabinet_uid: "079", cables, total_cables: 3, offset: 0, limit: 3, has_more: false};
+  const filtered = filterCableDetailsByType(response, "LC UPC Duplex SMF(OS2)");
+  assert.deepEqual(filtered.cables.map(cable => cable.uid), ["lc-duplex"]);
+  assert.equal(filtered.total_cables, 1);
+  assert.equal(filtered.source_cabinet_uid, "FDP-A1");
+  assert.equal(response.cables.length, 3);
+  assert.equal(filterCableDetailsByType(response), response, "View cables continues to show all types");
+  assert.equal(filterCableDetailsByType(response, "CAT6").total_cables, 0);
+});
+
+test("device cable counts apply the same exact type filter", () => {
+  const result = filterCableDetailsByType({source_device_uid: "A:U1", target_device_uid: "B:U2", cables: [
+    {uid: "match", cable_type: "CAT6"}, {uid: "other", cable_type: "LC"},
+  ]}, "CAT6");
+  assert.deepEqual(result.cables.map(cable => cable.uid), ["match"]);
+  assert.equal(result.target_device_uid, "B:U2");
+});
+import { defaultPairGrid, layoutPairGrid } from "../src/routing/pairGridLayout.ts";
+import { sectionColumn, sectionRackPairs } from "../src/routing/sectionRackPairs.ts";
+import { clearCableTypeRules, placeCableTypeGrid, rulesForCableType, sectionCableTypes, setCableTypeRules } from "../src/routing/sectionCableTypes.ts";
 import { formatInches, formatDerivedInches, parseInches, formatMillimeters } from "../src/routing/dimensions.ts";
 import { placeRoutingCabinets } from "../src/routing/cabinetPlacement.ts";
 import { conceptualLayout } from "../src/routing/conceptualLayout.ts";
@@ -7,16 +33,46 @@ import { conceptualSegments, annotationFor, rowName, passageName } from "../src/
 import { segmentTierModel } from "../src/routing/segmentTierModel.ts";
 import { sectionDirections, sectionView } from "../src/routing/sectionDirections.ts";
 import { collectPlacementCables, filterCableMembers } from "../src/routing/segmentCableMembers.ts";
-import { projectReviewPoint, reviewConnector, reviewGroupsForPart } from "../src/routing/cableReviewProjection.ts";
+import { projectReviewPoint, reviewConnector, reviewGroupsForPart, visibleLine } from "../src/routing/cableReviewProjection.ts";
+import { schematicViewport } from "../src/routing/schematicViewport.ts";
 import { loadRoutingCableTable } from "../src/routing/routingCableDetails.ts";
 import { ManualRouteEngine } from "../src/routing/manualRouteEngine.ts";
+import { planSharedRoute, requiredRouteSegment, validatedBatchGroups } from "../src/routing/sharedRoutePlanner.ts";
 import { reviewPairKey, rackPairCards, focusedRouteGroups, routeActionLabel } from "../src/routing/rackPairRoutes.ts";
 import { decodeCableReview,encodeReviewSummary } from "../src/routing/reviewEncoding.ts";
 import {validSummary,layoutSignature,SUMMARY_MAX_AGE_MS,SummaryLoadGate,readReviewSummary,writeReviewSummary} from "../src/routing/reviewSummaryCache.ts";
 import {physicalJunctions,physicalPlanningTargets,junctionHitTargets} from "../src/routing/physicalTargets.ts";
-import {filterSummaryGroups} from "../src/routing/routingSummaryFilter.ts";
+import {filterSummaryGroups, toggleCableLegend} from "../src/routing/routingSummaryFilter.ts";
 import {sectionGroupCounts} from "../src/routing/sectionGroupCounts.ts";
 import {orderProblem,rackOrderedUnits,orderDraft,rackOrderDirection,defaultRackBasis} from "../src/routing/bundleOrdering.ts";
+
+test("phone aspect ratios retain routes in the visible area beyond the SVG viewBox", () => {
+  const view = {x: 0, y: 100, w: 1200, h: 1000};
+  const portrait = schematicViewport(view, 360, 600);
+  assert.equal(portrait.scale, .3);
+  assert.deepEqual(portrait.viewport, {x: 0, y: -400, w: 1200, h: 2000});
+  const above = {x: 300, y: -200}, below = {x: 300, y: 1400};
+  for (const point of [above, below]) {
+    assert.equal(visibleLine(point, point, view), false);
+    assert.equal(visibleLine(point, point, portrait.viewport), true);
+  }
+  const landscape = schematicViewport(view, 720, 300);
+  assert.equal(landscape.scale, .3);
+  assert.deepEqual(landscape.viewport, {x: -600, y: 100, w: 2400, h: 1000});
+  for (const x of [-300, 1500]) assert.equal(visibleLine({x, y: 300}, {x, y: 400}, landscape.viewport), true);
+  assert.equal(visibleLine({x: 2500, y: 300}, {x: 2500, y: 400}, landscape.viewport), false);
+});
+
+test("height-only resizing, panning and zooming keep screen bounds centered on the requested view", () => {
+  const view = {x: -300, y: -250, w: 600, h: 500};
+  const shorter = schematicViewport(view, 360, 150), taller = schematicViewport(view, 360, 600);
+  assert.equal(shorter.scale, .3);
+  assert.equal(taller.scale, .6);
+  assert.deepEqual(shorter.viewport, {x: -600, y: -250, w: 1200, h: 500});
+  assert.deepEqual(taller.viewport, {x: -300, y: -500, w: 600, h: 1000});
+  assert.deepEqual(schematicViewport(view, 600, 500).viewport, view);
+  assert.deepEqual(schematicViewport(view, 0, 0), {scale: 1, viewport: view});
+});
 
 test("bundle ordering flips relative rack positions with stable units and multi-cell footprints",()=>{
   const units=[{kind:'RACK_PAIR',unit_uid:'a',source_rack_position:9,destination_rack_position:1,layer:1,position:1,slot_width:2,slot_height:1},
@@ -62,22 +118,37 @@ test("dense junction hit areas never overlap neighboring stations or passage col
   assert.deepEqual(nodes,before);
 });
 
+test("legend clicks isolate, add, and remove individual cable types", () => {
+  const first = toggleCableLegend(null, "LC", false);
+  assert.deepEqual(first, ["LC"]);
+  const both = toggleCableLegend(first, "FDP_MEGA_TRUNK", true);
+  assert.deepEqual(both, ["LC", "FDP_MEGA_TRUNK"]);
+  assert.deepEqual(toggleCableLegend(both, "LC", false), ["FDP_MEGA_TRUNK"]);
+  assert.deepEqual(toggleCableLegend(both, "FDP_MEGA_TRUNK", true), ["LC"]);
+  assert.deepEqual(toggleCableLegend(both, "CAT6", false), ["CAT6"]);
+  assert.equal(toggleCableLegend(first, "LC", false), null);
+  assert.deepEqual(toggleCableLegend(null, "OTHER", true), ["OTHER"]);
+  assert.deepEqual(first, ["LC"]);
+});
+
 test("legend filters isolate disjoint cable colors and intersect status, pair, cabinet and pathway filters", () => {
   const base={source_cabinet_uid:'a',destination_cabinet_uid:'b',source_cabinet_id:'801',destination_cabinet_id:'811'};
   const group=(uid,cable_class,route_source='DEFAULT',route={})=>({...base,uid,cable_class,route_source,route});
-  const groups=[group('lc','LC'),group('cross-lc','CROSS_SECTION_LC'),group('mpo','MPO','MANUAL'),group('trunk','MPO_TRUNK_T2_T1_RO'),group('unrouted-lc','LC','DEFAULT',null),group('other',null)];
+  const groups=[group('lc','LC'),group('cross-lc','CROSS_SECTION_LC'),group('lc-trunk','LC_TRUNK_T2_T1_RO'),group('mpo','MPO','MANUAL'),group('trunk','MPO_TRUNK_T2_T1_RO'),group('unrouted-lc','LC','DEFAULT',null),group('other',null)];
   const snapshot=structuredClone(groups),ids=groups=>groups.map(g=>g.uid);
-  assert.deepEqual(ids(filterSummaryGroups(groups,null,'LC')),['lc','unrouted-lc']);
-  assert.deepEqual(ids(filterSummaryGroups(groups,'ROUTED','LC')),['lc']);
-  assert.deepEqual(ids(filterSummaryGroups(groups,'UNROUTED','LC')),['unrouted-lc']);
-  assert.deepEqual(ids(filterSummaryGroups(groups,null,'MPO')),['mpo']);
-  assert.deepEqual(ids(filterSummaryGroups(groups,null,'OTHER')),['other']);
-  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,undefined,null,null,'LC')),['lc','unrouted-lc']);
-  assert.deepEqual(ids(focusedRouteGroups(groups,null,reviewPairKey(groups[0]),undefined,null,'DEFAULT','MPO')),[]);
-  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,new Set(['a']),null,'MANUAL','MPO')),['mpo']);
-  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,undefined,new Set(['lc','mpo']),null,'LC')),['lc']);
-  assert.deepEqual(ids(focusedRouteGroups(groups,'mpo',null,undefined,null,null,'LC')),[]);
-  const eligible=filterSummaryGroups(groups,null,'LC');
+  assert.deepEqual(ids(filterSummaryGroups(groups,null,['LC'])),['lc','unrouted-lc']);
+  assert.deepEqual(ids(filterSummaryGroups(groups,'ROUTED',['LC'])),['lc']);
+  assert.deepEqual(ids(filterSummaryGroups(groups,'UNROUTED',['LC'])),['unrouted-lc']);
+  assert.deepEqual(ids(filterSummaryGroups(groups,null,['MPO'])),['mpo']);
+  assert.deepEqual(ids(filterSummaryGroups(groups,'ROUTED',['LC_TRUNK_T2_T1_RO'])),['lc-trunk']);
+  assert.deepEqual(ids(filterSummaryGroups(groups,null,['OTHER'])),['other']);
+  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,undefined,null,null,['LC'])),['lc','unrouted-lc']);
+  assert.deepEqual(ids(focusedRouteGroups(groups,null,reviewPairKey(groups[0]),undefined,null,'DEFAULT',['MPO'])),[]);
+  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,new Set(['a']),null,'MANUAL',['MPO'])),['mpo']);
+  assert.deepEqual(ids(focusedRouteGroups(groups,null,null,undefined,new Set(['lc','mpo']),null,['LC'])),['lc']);
+  assert.deepEqual(ids(focusedRouteGroups(groups,'mpo',null,undefined,null,null,['LC'])),[]);
+  assert.deepEqual(ids(filterSummaryGroups(groups,'ROUTED',['LC','MPO'])),['lc','mpo']);
+  const eligible=filterSummaryGroups(groups,null,['LC']);
   assert.deepEqual(ids(rackPairCards(eligible,eligible,reviewPairKey(groups[0]))[0].groups),['lc','unrouted-lc']);
   assert.deepEqual(groups,snapshot);
 });
@@ -203,6 +274,19 @@ test("rack-pair focus includes every type even when the selected segment carries
   assert.equal(routeActionLabel([cat6,{...lc,route_source:'MANUAL'}]),'Change route');
 });
 
+test("rack-pair focus preserves natural list ordering and every page's membership",()=>{
+  const groups=Array.from({length:95},(_,i)=>({uid:`g-${i}`,source_cabinet_uid:`rack-${i+1}`,destination_cabinet_uid:'fdp',
+    source_cabinet_id:String(i+1).padStart(3,'0'),destination_cabinet_id:'885',cable_type:'LC'}));
+  const keys=cards=>cards.map(card=>card.key);
+  const baseline=rackPairCards(groups,groups,null);
+  for(const index of [3,39,40,73,94]) {
+    const focused=rackPairCards(groups,groups,reviewPairKey(groups[index]));
+    assert.deepEqual(keys(focused),keys(baseline));
+    assert.deepEqual(keys(focused.slice(40,80)),keys(baseline.slice(40,80)));
+  }
+  assert.deepEqual(baseline.slice(0,3).map(card=>card.label),['001 ↔ 885','002 ↔ 885','003 ↔ 885']);
+});
+
 test("cabinet focus keeps the union of incoming and outgoing groups and clears with selection", () => {
   const group=(uid,a,b)=>({uid,source_cabinet_uid:a,destination_cabinet_uid:b});
   const groups=[group('outgoing','801','811'),group('incoming','820','801'),group('second','021','031'),group('unrelated','100','110')];
@@ -220,6 +304,79 @@ function manualFixture() {
   const segments = [edge('s-i', s, i), edge('i-n', i, n), edge('n-ne', n, ne), edge('n-tail', n, point('tail',0,-5)), edge('ne-end', ne, end), edge('s-c', s, c), edge('c-ce', c, ce), edge('ce-end', ce, end)];
   return {segments, group: {uid:'g',source_cabinet_uid:'source',destination_cabinet_uid:'destination'}, draft:{ids:[],checkpoints:[],startTier:1,endTier:1}};
 }
+
+test("shared required segments produce complete independent routes for several rack pairs without requests",()=>{
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=()=>assert.fail('Shared route planning must stay local');
+  try {
+    const {segments,group,draft}=manualFixture(),engine=new ManualRouteEngine(segments);
+    const groups=[group,{...group,uid:'second',source_cabinet_uid:'middle'},
+      {...group,uid:'reverse',source_cabinet_uid:'destination',destination_cabinet_uid:'source'}];
+    const required=[requiredRouteSegment(engine,['n-ne']),requiredRouteSegment(engine,['ne-end'])];
+    const before=JSON.stringify({groups,draft,required,segments});
+    const results=groups.map(g=>planSharedRoute(engine,g,draft,required));
+    for(const [index,result] of results.entries()) {
+      assert.equal(engine.isComplete(groups[index],result.draft),true);
+      for(const item of required)assert.ok(item.segmentIds.some(id=>result.path.load_ids.includes(id)));
+      assert.equal(new Set(result.path.points.map(p=>JSON.stringify([p.x_in,p.y_in,p.tier]))).size,result.path.points.length);
+    }
+    assert.deepEqual(results[0].draft.ids,['s-i','i-n','n-ne','ne-end']);
+    assert.deepEqual(results[1].draft.ids,['i-n','n-ne','ne-end']);
+    assert.deepEqual(results[2].draft.ids,['ne-end','n-ne','i-n','s-i']);
+    assert.equal(results[2].reversed,true);
+    assert.equal(JSON.stringify({groups,draft,required,segments}),before);
+    assert.deepEqual(planSharedRoute(new ManualRouteEngine([...segments].reverse()),group,draft,required),results[0]);
+  } finally {globalThis.fetch=oldFetch;}
+});
+
+test("shared segments respect selected tiers and need real openings at both approaches",()=>{
+  const {segments,group,draft}=manualFixture();
+  const upper=segments.map(e=>({...e,id:e.id+'-T2',tier:2,source:{...e.source,tier:2},target:{...e.target,tier:2}}));
+  const hole=(point,id)=>({id,segment_id:id,label:id,edge_type:'VERTICAL',tier:null,source:point,target:{...point,tier:2},
+    planar_length_in:0,vertical_transition_uid:id,lower_tier:1,upper_tier:2});
+  let engine=new ManualRouteEngine([...segments,...upper]);
+  const required={...requiredRouteSegment(engine,['n-ne','n-ne-T2']),tier:2};
+  assert.throws(()=>planSharedRoute(engine,group,draft,[required]),/No loop-free route/);
+  const north=segments.find(e=>e.id==='n-ne');
+  const openings=[hole(north.source,'west-hole'),hole(north.target,'east-hole')];
+  engine=new ManualRouteEngine([...segments,...upper,...openings]);
+  const result=planSharedRoute(engine,group,draft,[required]);
+  assert.ok(result.draft.ids.includes('n-ne-T2'));assert.ok(!result.draft.ids.includes('n-ne'));
+  assert.equal(result.path.vertical_transition_count,2);
+  assert.equal(result.path.planar_length_in,30);
+  assert.equal(result.path.length_label,'Planar pathway length');
+  assert.throws(()=>planSharedRoute(engine,group,draft,[{...required,tier:3}]),/unavailable on the chosen tier/);
+});
+
+test("unreachable and looping shared requirements fail without changing any saved route",()=>{
+  const {segments,group,draft}=manualFixture();
+  const engine=new ManualRouteEngine(segments);
+  group.route=engine.preview(group,draft).suggestion;
+  group.route_source='MANUAL';group.manual_version='keep-this';
+  const before=JSON.stringify(group);
+  assert.throws(()=>planSharedRoute(engine,group,draft,[requiredRouteSegment(engine,['n-tail'])]),/No loop-free route/);
+  assert.throws(()=>requiredRouteSegment(engine,['unavailable']),/unavailable/);
+  const required=requiredRouteSegment(engine,['n-ne']);
+  assert.throws(()=>planSharedRoute(engine,group,draft,[required,required]),/once/);
+  assert.throws(()=>planSharedRoute(engine,group,draft,Array(9).fill(required)),/at most 8/);
+  assert.equal(JSON.stringify(group),before);
+});
+
+test("batch payload validation requires each group's own full chain and captured version",()=>{
+  const {segments,group,draft}=manualFixture(),engine=new ManualRouteEngine(segments);
+  const other={...group,uid:'second',source_cabinet_uid:'middle'};
+  const required=[requiredRouteSegment(engine,['n-ne'])];
+  const first=planSharedRoute(engine,group,draft,required).draft,second=planSharedRoute(engine,other,draft,required).draft;
+  const versions={g:'prior-manual',second:null},drafts={g:first,second};
+  const updates=validatedBatchGroups(engine,[group,other],drafts,versions);
+  assert.deepEqual(updates.map(u=>[u.group_uid,u.expected_version]),[['g','prior-manual'],['second',null]]);
+  assert.notDeepEqual(updates[0].segment_ids,updates[1].segment_ids);
+  assert.throws(()=>validatedBatchGroups(engine,[group,other],{g:first},versions),/Complete every selected/);
+  assert.throws(()=>validatedBatchGroups(engine,[group,other],{g:first,second:first},versions),/connected/);
+  assert.throws(()=>validatedBatchGroups(engine,[group],drafts,{}),/version is missing/);
+  assert.throws(()=>validatedBatchGroups(engine,[group,group],drafts,versions),/distinct/);
+  assert.throws(()=>validatedBatchGroups(engine,Array.from({length:201},(_,i)=>({...group,uid:String(i)})),drafts,versions),/1–200/);
+});
 
 test("manual clicks, chain validation, and A* remainders work locally without requests", () => {
   const previousFetch = globalThis.fetch;
@@ -404,6 +561,23 @@ test("missing cabinets retain their empty display slots", () => {
   assert.equal(tiles.length, 4);
   assert.equal(tiles.find(t => t.cabinet.cabinet_id === "010").y, 394);
   assert.ok(!tiles.some(t => t.rowUid === "a" && t.y === 682));
+});
+test("FDP tiles retain their identity and leave a numbered N/A tile in the original slot", () => {
+  const data = inventoryFixture();
+  const fdp = data.cabinets.find(c => c.cabinet_uid === "a2");
+  const anchor = data.cabinets.find(c => c.cabinet_uid === "a10");
+  Object.assign(fdp, { rack_tag: "FDP-C2", fdp_nearest_rack_id: "010", source_row: 1 });
+  Object.assign(anchor, { category: "N/A", source_row: 1 });
+  const tiles = placeRoutingCabinets(data);
+  assert.equal(tiles.find(t => t.cabinet.cabinet_uid === "a2").slot, 9);
+  assert.equal(tiles.find(t => t.cabinet.cabinet_uid === "a2").cabinet.cabinet_id, "002");
+  const vacated = tiles.find(t => t.vacatedRackId === "002");
+  assert.equal(vacated.slot, 1);
+  assert.equal(vacated.cabinet, anchor);
+  assert.equal(vacated.cabinet.category, "N/A");
+  assert.equal(fdp.source_col, 8);
+  assert.equal(anchor.source_col, 16);
+  assert.equal(tiles.length, 5);
 });
 test("unmapped and ambiguous inventory does not create invented cabinet tiles", () => {
   const data = inventoryFixture();
@@ -770,4 +944,116 @@ test("cache serialization rejects missing path or group references instead of in
   assert.throws(()=>encodeReviewSummary(missingEdge),/unavailable pathway/);
   const missingGroup=cachedReviewFixture();missingGroup.loads[0].group_uids=['missing'];
   assert.throws(()=>encodeReviewSummary(missingGroup),/unavailable group/);
+});
+
+function pairGridUnits(pair, count) {
+  return Array.from({length:count}, (_, i) => ({kind:"CABLE_LIST", cable_uids:[`c${pair}:${i}`], unit_uid:`u${pair}:${i}`,
+    resolved_label:`Bundle ${i+1}`, layer:1, position:1, slot_width:1, slot_height:1,
+    rack_pair:{source_cabinet_uid:"base",destination_cabinet_uid:`rack-${pair}`,label:`001 ↔ ${pair}`,cable_type:"MPO"},
+    source_row_station_in:0,destination_row_station_in:pair * 100}));
+}
+
+test("nested grids calculate bundle layers and preserve every actual unit", () => {
+  const source=[1,2,3,4,5,6].flatMap(pair=>pairGridUnits(pair,8));
+  const recipe={...defaultPairGrid,inner:{columns:2,layers:4},pairs_across:3};
+  const layout=layoutPairGrid(source,recipe,12,8);
+  assert.deepEqual([layout.width,layout.height,layout.blockRows,layout.units.length],[6,8,2,48]);
+  assert.equal(orderProblem(layout.units,12,8),null);
+  assert.deepEqual(new Set(layout.units.map(u=>u.cable_uids[0])),new Set(source.map(u=>u.cable_uids[0])));
+  const wide=layoutPairGrid(source,{...recipe,inner:{columns:4,layers:2}},12,8);
+  assert.deepEqual([wide.width,wide.height],[12,4]);
+  assert.deepEqual(layoutPairGrid([...source].reverse(),recipe,12,8),layout);
+});
+
+test("pair overrides and multi-cell footprints size each outer track; distance reverse keeps unknowns last", () => {
+  const near=pairGridUnits(2,4), far=pairGridUnits(9,8), unknown=pairGridUnits(3,1);
+  near[0].slot_width=2;
+  delete unknown[0].destination_row_station_in;
+  const recipe={...defaultPairGrid,inner:{columns:2,layers:2},pairs_across:2,pair_order:"ROW_DISTANCE",reverse_pairs:true,
+    overrides:[{cabinet_uids:["rack-9","base"],columns:4,layers:2}]};
+  const layout=layoutPairGrid([...near,...unknown,...far],recipe,12,8);
+  assert.deepEqual(layout.blocks.map(b=>[b.label,b.position,b.layer,b.width,b.height]),[
+    ["001 ↔ 9",1,1,4,2],["001 ↔ 2",5,1,3,2],["001 ↔ 3",1,3,2,2]]);
+  assert.equal(orderProblem(layout.units,12,8),null);
+  assert.equal(layoutPairGrid([...near,...unknown,...far],{...recipe,max_block_rows:1},12,8).unplaced[0].reason,"Exceeds the block-row limit.");
+});
+
+test("overflow and mixed-pair units remain unplaced instead of being dropped or split", () => {
+  const mixed={...pairGridUnits(8,1)[0],rack_pair:null};
+  const input=[...pairGridUnits(2,5),...pairGridUnits(3,4),mixed];
+  const result=layoutPairGrid(input,{...defaultPairGrid,inner:{columns:2,layers:2},pairs_across:2},3,2);
+  assert.equal(result.units.length,4);
+  assert.equal(result.unplaced.length,6);
+  assert.ok(result.unplaced.some(row=>row.unit===mixed));
+  assert.ok(result.blocks[1].overflow);
+});
+
+test("nested grid packs LC above other bundle layers even when the bundle sort is reversed", () => {
+  const units = pairGridUnits(8, 5);
+  units[0].rack_pair.cable_type = "LC-TO-LC SMF";
+  units[1].cable_class = "CROSS_SECTION_LC";
+  for (const reverse_bundles of [false, true]) {
+    const result = layoutPairGrid(units, { ...defaultPairGrid, reverse_bundles }, 12, 8);
+    const lc = result.units.filter(unit => [units[0].unit_uid, units[1].unit_uid].includes(unit.unit_uid));
+    const other = result.units.filter(unit => !lc.includes(unit));
+    assert.ok(Math.min(...lc.map(unit => unit.layer)) >= Math.max(...other.map(unit => unit.layer)));
+    assert.equal(result.units.length, units.length);
+    assert.equal(units[0].layer, 1);
+  }
+});
+
+test("section grouping preserves exact cells and marks overlapping pair envelopes as interleaved", () => {
+  const [a, b] = pairGridUnits(2, 2), [c] = pairGridUnits(3, 1), [d] = pairGridUnits(4, 1);
+  a.slot_width = 2;
+  b.position = 4;
+  [b.rack_pair.source_cabinet_uid, b.rack_pair.destination_cabinet_uid] = [b.rack_pair.destination_cabinet_uid, b.rack_pair.source_cabinet_uid];
+  c.position = 3;
+  d.position = 5; d.rack_pair = null;
+  const before = structuredClone([a, b, c, d]);
+  const groups = sectionRackPairs([a, b, c, d], 12, 8);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups[0].bounds, { position: 1, layer: 1, slot_width: 4, slot_height: 1 });
+  assert.deepEqual(groups[0].units, [a, b]);
+  assert.deepEqual(groups.map(group => [group.rackPair, group.interleaved]), [[true, true], [true, true], [false, false]]);
+  assert.deepEqual([a, b, c, d], before);
+  assert.deepEqual([1, 26, 27, 52, 53].map(sectionColumn), ["A", "Z", "AA", "AZ", "BA"]);
+});
+
+test("section hierarchy groups by exact inventory type before splitting into rack pairs", () => {
+  const [a, b] = pairGridUnits(2, 2), [c] = pairGridUnits(3, 1), [mixed] = pairGridUnits(4, 1);
+  Object.assign(b, { position: 2, rack_pair: { ...b.rack_pair, cable_type: "LC-TO-LC SMF" } });
+  c.position = 3;
+  Object.assign(mixed, { position: 4, rack_pair: null });
+  const groups = sectionCableTypes([a, b, c, mixed], 12, 8);
+  assert.deepEqual(groups.map(group => group.cableType), ["MPO", "LC-TO-LC SMF", null]);
+  assert.deepEqual(groups.map(group => sectionRackPairs(group.units, 12, 8).filter(pair => pair.rackPair).length), [2, 1, 0]);
+  assert.deepEqual(groups[0].units, [a, c]);
+  assert.equal(groups[0].interleaved, true);
+  assert.equal(groups[1].bounds.position, 2);
+});
+
+test("type rules stay independent and placement finds the closest contiguous free box", () => {
+  const lc = { ...pairGridUnits(2, 1)[0], inventory_cable_type: "LC" };
+  const defaultRules = rulesForCableType(null, null);
+  const lcRules = { ...defaultRules, pairs_across: 1 }, mpoRules = { ...defaultRules, pairs_across: 4 };
+  const recipe = setCableTypeRules(setCableTypeRules(null, "LC", lcRules), "MPO", mpoRules);
+  assert.deepEqual(rulesForCableType(recipe, "LC"), lcRules);
+  assert.deepEqual(rulesForCableType(clearCableTypeRules(recipe, [lc]), "MPO"), mpoRules);
+  assert.deepEqual(rulesForCableType(clearCableTypeRules(recipe, [lc]), "LC"), defaultRules);
+  const fixed = [{ position: 2, layer: 1, slot_width: 1, slot_height: 2 }];
+  const before = structuredClone(fixed);
+  assert.deepEqual(placeCableTypeGrid(2, 2, 5, 3, fixed, fixed[0]), { position: 3, layer: 1 });
+  assert.equal(placeCableTypeGrid(2, 2, 3, 2, fixed, fixed[0]), null);
+  assert.deepEqual(fixed, before);
+});
+
+test("a cable type starts as one box and only an explicit split creates Box 2", () => {
+  const [a, b] = pairGridUnits(2, 2);
+  b.position = 2;
+  assert.equal(sectionCableTypes([a, b], 12, 8).length, 1);
+  const split = sectionCableTypes([a, { ...b, section_box: 2 }], 12, 8);
+  assert.deepEqual(split.map(box => [box.label, box.box, box.units.length]), [["MPO · Box 1", 1, 1], ["MPO · Box 2", 2, 1]]);
+  const recipe = setCableTypeRules(null, "MPO", { ...rulesForCableType(null, null), pairs_across: 1 }, 2);
+  assert.equal(rulesForCableType(recipe, "MPO", 1).pairs_across, 3);
+  assert.equal(rulesForCableType(recipe, "MPO", 2).pairs_across, 1);
 });

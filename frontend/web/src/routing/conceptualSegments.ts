@@ -62,8 +62,9 @@ export function edgeSegment(data: ResolvedLayout, graph: RoutingGraph, edge: Gra
   const a = graph.nodes.find(n => n.id === edge.source_node_id), b = graph.nodes.find(n => n.id === edge.target_node_id);
   if (!a || !b || !["PASSAGE", "CROSS_ROUTE"].includes(edge.edge_type)) return null;
   const ordered = [a, b].sort((a, b) => a.y_in - b.y_in);
-  return { ...spanDefaults, id: edge.id, label: edge.label ?? (edge.edge_type === "PASSAGE" ? passageName(data, a.passage_band_uid, Math.min(a.station_in, b.station_in), Math.max(a.station_in, b.station_in)) : crossName(data, edge.cross_route_uid!)),
+  return { ...spanDefaults, id: edge.id, label: edge.label ?? (edge.edge_type === "PASSAGE" ? passageName(data, a.passage_band_uid!, Math.min(a.station_in, b.station_in), Math.max(a.station_in, b.station_in)) : crossName(data, edge.cross_route_uid!)),
     ...(edge.edge_type === "PASSAGE" ? { passage_band_uid: a.passage_band_uid, start_station_in: Math.min(a.station_in, b.station_in), end_station_in: Math.max(a.station_in, b.station_in) }
-      : { cross_route_uid: edge.cross_route_uid, from_passage_band_uid: ordered[0].passage_band_uid, to_passage_band_uid: ordered[1].passage_band_uid }),
+      : { cross_route_uid: edge.cross_route_uid, from_passage_band_uid: edge.cross_route_passage_band_uids?.[0] ?? ordered[0].passage_band_uid,
+        to_passage_band_uid: edge.cross_route_passage_band_uids?.[1] ?? ordered[1].passage_band_uid }),
     planar_length_in: edge.planar_length_in, width_in: edge.width_in! };
 }

@@ -7,12 +7,21 @@ export const SUMMARY_FILTER_LABELS = {
   MANUAL: "Manual routes",
 } as const;
 export type RoutingSummaryFilter = keyof typeof SUMMARY_FILTER_LABELS;
-export type CableTypeFilter = CableClass | "OTHER";
+export type CableLegendType = CableClass | "OTHER";
+export type CableTypeFilter = readonly CableLegendType[];
 
-export function filterSummaryGroups(groups: ReviewGroup[], filter: RoutingSummaryFilter | null, cableType: CableTypeFilter | null = null) {
-  if (!filter && !cableType) return groups;
+export function toggleCableLegend(current: CableTypeFilter | null, type: CableLegendType, additive: boolean): CableTypeFilter | null {
+  if (current?.includes(type)) {
+    const remaining = current.filter(selected => selected !== type);
+    return remaining.length ? remaining : null;
+  }
+  return additive && current ? [...current, type] : [type];
+}
+
+export function filterSummaryGroups(groups: ReviewGroup[], filter: RoutingSummaryFilter | null, cableTypes: CableTypeFilter | null = null) {
+  if (!filter && !cableTypes) return groups;
   return groups.filter(group => {
-    if (cableType && (cableType === "OTHER" ? Boolean(group.cable_class) : group.cable_class !== cableType)) return false;
+    if (cableTypes && !cableTypes.includes(group.cable_class ?? "OTHER")) return false;
     if (!filter) return true;
     if (filter === "ROUTED") return Boolean(group.route);
     if (filter === "UNROUTED") return !group.route;

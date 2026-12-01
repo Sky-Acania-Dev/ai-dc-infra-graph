@@ -11,7 +11,8 @@ import type {
 } from "../types";
 import { useDragPan } from "../hooks/useDragPan";
 import { useI18n } from "../i18n";
-import { ConnectionCard } from "./ConnectionCard";
+import { CableTypeCount, ConnectionCard } from "./ConnectionCard";
+import { PlannedFdpConnections } from "./PlannedFdpConnections";
 
 export type CabinetCableRoute = {
   sourceCabinetUid: string;
@@ -24,19 +25,21 @@ export type DeviceCableRoute = {
 };
 
 type CabinetConnectionsPanelProps = {
+  fdpRackLabels?: ReadonlyMap<string, string>;
   detail: CabinetDetailResponse | null;
   selectedCabinetDetails: CabinetConnectionSummaryResponse[];
   deviceDetail: DeviceConnectionResponse | null;
   selectedDeviceDetails: DeviceConnectionResponse[];
   dataHallCableSummary: DataHallCableSummaryResponse | null;
-  onViewCables: (routes: CabinetCableRoute[]) => void;
-  onViewDeviceCables: (routes: DeviceCableRoute[]) => void;
+  onViewCables: (routes: CabinetCableRoute[], cableType?: string) => void;
+  onViewDeviceCables: (routes: DeviceCableRoute[], cableType?: string) => void;
   onViewDataHallCables: (bucket: DataHallCableBucket, cableType: string) => void;
   guidance?: string | null;
   headingOverride?: string | null;
 };
 
 export function CabinetConnectionsPanel({
+  fdpRackLabels,
   detail,
   selectedCabinetDetails,
   deviceDetail,
@@ -76,14 +79,14 @@ export function CabinetConnectionsPanel({
             headingMetric={t("connections.deviceCount", { count: formatNumber(internalConnections.length) })}
             onViewCables={
               internalConnections.length > 0
-                ? () =>
+                ? (cableType) =>
                     onViewDeviceCables(
                       internalConnections.flatMap((connection) =>
                         connection.source_device_uids.map((sourceDeviceUid) => ({
                           sourceDeviceUid,
                           targetDeviceUid: connection.target_device_uid,
                         })),
-                      ),
+                      ), cableType,
                     )
                 : undefined
             }
@@ -95,11 +98,12 @@ export function CabinetConnectionsPanel({
             connections={externalConnections}
             isExpanded={isDeviceExternalExpanded}
             onToggleExpanded={() => setIsDeviceExternalExpanded((current) => !current)}
-            onViewDeviceCables={(connection, targetDeviceUid) =>
+            onViewCableType={type => onViewDeviceCables(deviceRoutesForType(externalConnections, type), type)}
+            onViewDeviceCables={(connection, targetDeviceUid, cableType) =>
               onViewDeviceCables(
                 "source_device_uids" in connection
                   ? connection.source_device_uids.map((sourceDeviceUid) => ({ sourceDeviceUid, targetDeviceUid }))
-                  : [{ sourceDeviceUid: connection.target_device_uid, targetDeviceUid }],
+                  : [{ sourceDeviceUid: connection.target_device_uid, targetDeviceUid }], cableType,
               )
             }
             subtitle={t("connections.totalExternalDeviceSelectionSubtitle")}
@@ -128,12 +132,12 @@ export function CabinetConnectionsPanel({
             headingMetric={t("connections.deviceCount", { count: formatNumber(internalConnections.length) })}
             onViewCables={
               internalConnections.length > 0
-                ? () =>
+                ? (cableType) =>
                     onViewDeviceCables(
                       internalConnections.map((connection) => ({
                         sourceDeviceUid: deviceDetail.source_device_uid,
                         targetDeviceUid: connection.target_device_uid,
-                      })),
+                      })), cableType,
                     )
                 : undefined
             }
@@ -145,8 +149,9 @@ export function CabinetConnectionsPanel({
             connections={externalConnections}
             isExpanded={isDeviceExternalExpanded}
             onToggleExpanded={() => setIsDeviceExternalExpanded((current) => !current)}
-            onViewDeviceCables={(_, targetDeviceUid) =>
-              onViewDeviceCables([{ sourceDeviceUid: deviceDetail.source_device_uid, targetDeviceUid }])
+            onViewCableType={type => onViewDeviceCables(deviceRoutesForType(externalConnections, type, deviceDetail.source_device_uid), type)}
+            onViewDeviceCables={(_, targetDeviceUid, cableType) =>
+              onViewDeviceCables([{ sourceDeviceUid: deviceDetail.source_device_uid, targetDeviceUid }], cableType)
             }
             subtitle={t("connections.totalExternalDeviceSubtitle")}
             title={t("connections.totalExternal")}
@@ -183,6 +188,7 @@ export function CabinetConnectionsPanel({
               <>
                 <DataHallCableBucketCard
                   bucket={aggregateExternalBuckets(dataHallCableSummary.external)}
+                  onViewDataHallCables={onViewDataHallCables}
                   isExpanded={isDataHallExternalExpanded}
                   onToggleExpanded={
                     dataHallCableSummary.external.length > 0
@@ -236,12 +242,12 @@ export function CabinetConnectionsPanel({
             className="intra-connection"
             onViewCables={
               intraCabinetConnections.length > 0
-                ? () =>
+                ? (cableType) =>
                     onViewCables(
                       selectedCabinetDetails.map((selectedDetail) => ({
                         sourceCabinetUid: selectedDetail.cabinet_uid,
                         targetCabinetUid: selectedDetail.cabinet_uid,
-                      })),
+                      })), cableType,
                     )
                 : undefined
             }
@@ -252,19 +258,22 @@ export function CabinetConnectionsPanel({
           {internalPeerConnections.length > 0 ? (
             <ConnectionSummaryCard
               summary={aggregateConnectionSummaries(internalPeerConnections)}
+              onViewCableType={type => onViewCables(cabinetRoutesForType(internalPeerConnections, type), type)}
               title={t("connections.betweenSelectedCabinets")}
               subtitle={t("connections.selectedCabinetPeerSubtitle")}
             />
           ) : null}
           <ExternalCabinetConnections
             connections={externalConnections}
+            fdpRackLabels={fdpRackLabels}
             isExpanded={isCabinetExternalExpanded}
             onToggleExpanded={() => setIsCabinetExternalExpanded((current) => !current)}
-            onViewCables={(connection, targetCabinetUid) =>
+            onViewCableType={type => onViewCables(cabinetRoutesForType(externalConnections, type), type)}
+            onViewCables={(connection, targetCabinetUid, cableType) =>
               onViewCables(
                 "source_cabinet_uids" in connection
                   ? connection.source_cabinet_uids.map((sourceCabinetUid) => ({ sourceCabinetUid, targetCabinetUid }))
-                  : [{ sourceCabinetUid: connection.target_cabinet_uid, targetCabinetUid }],
+                  : [{ sourceCabinetUid: connection.target_cabinet_uid, targetCabinetUid }], cableType,
               )
             }
             subtitle={t("connections.totalExternalCabinetSelectionSubtitle")}
@@ -276,36 +285,47 @@ export function CabinetConnectionsPanel({
   }
 
   const intraCabinetSummary = detail.intra_cabinet_connection ?? emptyConnectionSummary();
+  const isPlannedFdp = detail.cabinet.category === "FDP" && detail.cabinet.lifecycle_status !== "installed";
+  const showConnections = !isPlannedFdp || Boolean(detail.intra_cabinet_connection) || detail.connections.length > 0;
   return (
     <aside className="side-pane connections-pane">
-      <span className="eyebrow">{t("connections.connectedCabinets")}</span>
-      <h2>{headingOverride ?? t("connections.connectedCabinetsCount", { count: formatNumber(detail.stats.connected_cabinets) })}</h2>
-      <PanelGuidance guidance={guidance} />
+      <span className="eyebrow">{t(isPlannedFdp ? "connections.plannedFdpCircuits" : "connections.connectedCabinets")}</span>
+      <h2>{isPlannedFdp ? detail.cabinet.rack_tag ?? detail.cabinet.cabinet_id
+        : headingOverride ?? t("connections.connectedCabinetsCount", { count: formatNumber(detail.stats.connected_cabinets) })}</h2>
+      {showConnections && <PanelGuidance guidance={guidance} />}
       <div className="connection-list drag-pan-surface" {...connectionListPan}>
-        <ConnectionSummaryCard
-          className="intra-connection"
-          onViewCables={
-            detail.intra_cabinet_connection
-              ? () =>
-                  onViewCables([
-                    { sourceCabinetUid: detail.cabinet.cabinet_uid, targetCabinetUid: detail.cabinet.cabinet_uid },
-                  ])
-              : undefined
-          }
-          summary={intraCabinetSummary}
-          title={t("connections.insideCabinet", { cabinetUid: detail.cabinet.cabinet_uid })}
-          subtitle={t("connections.intraCabinet")}
-        />
-        <ExternalCabinetConnections
-          connections={detail.connections}
-          isExpanded={isCabinetExternalExpanded}
-          onToggleExpanded={() => setIsCabinetExternalExpanded((current) => !current)}
-          onViewCables={(_, targetCabinetUid) =>
-            onViewCables([{ sourceCabinetUid: detail.cabinet.cabinet_uid, targetCabinetUid }])
-          }
-          subtitle={t("connections.totalExternalCabinetSubtitle")}
-          title={t("connections.totalExternal")}
-        />
+        {isPlannedFdp && <PlannedFdpConnections key={detail.cabinet.cabinet_uid} cabinet={detail.cabinet} />}
+        {showConnections && (
+          <>
+            {isPlannedFdp && <span className="eyebrow">{t("connections.connectedCabinets")}</span>}
+            <ConnectionSummaryCard
+              className="intra-connection"
+              onViewCables={
+                detail.intra_cabinet_connection
+                  ? (cableType) =>
+                      onViewCables([
+                        { sourceCabinetUid: detail.cabinet.cabinet_uid, targetCabinetUid: detail.cabinet.cabinet_uid },
+                      ], cableType)
+                  : undefined
+              }
+              summary={intraCabinetSummary}
+              title={t("connections.insideCabinet", { cabinetUid: fdpRackLabels?.get(detail.cabinet.cabinet_uid) ?? detail.cabinet.cabinet_uid })}
+              subtitle={t("connections.intraCabinet")}
+            />
+            <ExternalCabinetConnections
+              connections={detail.connections}
+              fdpRackLabels={fdpRackLabels}
+              isExpanded={isCabinetExternalExpanded}
+              onToggleExpanded={() => setIsCabinetExternalExpanded((current) => !current)}
+              onViewCableType={type => onViewCables(cabinetRoutesForType(detail.connections, type, detail.cabinet.cabinet_uid), type)}
+              onViewCables={(_, targetCabinetUid, cableType) =>
+                onViewCables([{ sourceCabinetUid: detail.cabinet.cabinet_uid, targetCabinetUid }], cableType)
+              }
+              subtitle={t("connections.totalExternalCabinetSubtitle")}
+              title={t("connections.totalExternal")}
+            />
+          </>
+        )}
       </div>
     </aside>
   );
@@ -313,6 +333,18 @@ export function CabinetConnectionsPanel({
 
 function PanelGuidance({ guidance }: { guidance?: string | null }) {
   return guidance ? <div className="panel-guidance">{guidance}</div> : null;
+}
+
+function cabinetRoutesForType(connections: Array<AggregatedCabinetConnection | CabinetConnection>, type: string, source?: string): CabinetCableRoute[] {
+  return connections.filter(connection => (connection.cable_type_counts[type] ?? 0) > 0).flatMap(connection =>
+    ("source_cabinet_uids" in connection ? connection.source_cabinet_uids : source ? [source] : []).map(sourceCabinetUid =>
+      ({ sourceCabinetUid, targetCabinetUid: connection.target_cabinet_uid })));
+}
+
+function deviceRoutesForType(connections: Array<AggregatedDeviceConnection | DeviceConnection>, type: string, source?: string): DeviceCableRoute[] {
+  return connections.filter(connection => (connection.cable_type_counts[type] ?? 0) > 0).flatMap(connection =>
+    ("source_device_uids" in connection ? connection.source_device_uids : source ? [source] : []).map(sourceDeviceUid =>
+      ({ sourceDeviceUid, targetDeviceUid: connection.target_device_uid })));
 }
 type ChangeOrderDiffStats = NonNullable<CabinetConnection["change_order_stats"]>;
 
@@ -333,16 +365,20 @@ type AggregatedDeviceConnection = DeviceConnection & {
 
 function ExternalCabinetConnections({
   connections,
+  fdpRackLabels,
   isExpanded,
   onToggleExpanded,
   onViewCables,
+  onViewCableType,
   subtitle,
   title,
 }: {
   connections: AggregatedCabinetConnection[] | CabinetConnection[];
+  fdpRackLabels?: ReadonlyMap<string, string>;
   isExpanded: boolean;
   onToggleExpanded: () => void;
-  onViewCables: (connection: AggregatedCabinetConnection | CabinetConnection, targetCabinetUid: string) => void;
+  onViewCables: (connection: AggregatedCabinetConnection | CabinetConnection, targetCabinetUid: string, cableType?: string) => void;
+  onViewCableType: (type: string) => void;
   subtitle: string;
   title: string;
 }) {
@@ -351,7 +387,8 @@ function ExternalCabinetConnections({
     return (
       <CabinetConnectionCard
         connection={connection}
-        onViewCables={(targetCabinetUid) => onViewCables(connection, targetCabinetUid)}
+        rackLabel={fdpRackLabels?.get(connection.target_cabinet_uid)}
+        onViewCables={(targetCabinetUid, cableType) => onViewCables(connection, targetCabinetUid, cableType)}
       />
     );
   }
@@ -363,6 +400,7 @@ function ExternalCabinetConnections({
         onToggleExpanded={connections.length > 0 ? onToggleExpanded : undefined}
         peerCount={connections.length}
         summary={aggregateConnectionSummaries(connections)}
+        onViewCableType={onViewCableType}
         title={title}
         subtitle={subtitle}
       />
@@ -371,7 +409,8 @@ function ExternalCabinetConnections({
             <CabinetConnectionCard
               connection={connection}
               key={connection.target_cabinet_uid}
-              onViewCables={(targetCabinetUid) => onViewCables(connection, targetCabinetUid)}
+              rackLabel={fdpRackLabels?.get(connection.target_cabinet_uid)}
+              onViewCables={(targetCabinetUid, cableType) => onViewCables(connection, targetCabinetUid, cableType)}
             />
           ))
         : null}
@@ -384,13 +423,15 @@ function ExternalDeviceConnections({
   isExpanded,
   onToggleExpanded,
   onViewDeviceCables,
+  onViewCableType,
   subtitle,
   title,
 }: {
   connections: AggregatedDeviceConnection[] | DeviceConnection[];
   isExpanded: boolean;
   onToggleExpanded: () => void;
-  onViewDeviceCables: (connection: AggregatedDeviceConnection | DeviceConnection, targetDeviceUid: string) => void;
+  onViewDeviceCables: (connection: AggregatedDeviceConnection | DeviceConnection, targetDeviceUid: string, cableType?: string) => void;
+  onViewCableType: (type: string) => void;
   subtitle: string;
   title: string;
 }) {
@@ -400,7 +441,7 @@ function ExternalDeviceConnections({
     return (
       <DeviceConnectionCard
         connection={connection}
-        onViewDeviceCables={(targetDeviceUid) => onViewDeviceCables(connection, targetDeviceUid)}
+        onViewDeviceCables={(targetDeviceUid, cableType) => onViewDeviceCables(connection, targetDeviceUid, cableType)}
       />
     );
   }
@@ -413,6 +454,7 @@ function ExternalDeviceConnections({
         headingMetric={t("connections.deviceCount", { count: formatNumber(connections.length) })}
         peerCount={connections.length}
         summary={aggregateConnectionSummaries(connections)}
+        onViewCableType={onViewCableType}
         title={title}
         subtitle={subtitle}
       />
@@ -421,7 +463,7 @@ function ExternalDeviceConnections({
             <DeviceConnectionCard
               connection={connection}
               key={connection.target_device_uid}
-              onViewDeviceCables={(targetDeviceUid) => onViewDeviceCables(connection, targetDeviceUid)}
+              onViewDeviceCables={(targetDeviceUid, cableType) => onViewDeviceCables(connection, targetDeviceUid, cableType)}
             />
           ))
         : null}
@@ -566,6 +608,7 @@ function ConnectionSummaryCard({
   isExpanded,
   onToggleExpanded,
   onViewCables,
+  onViewCableType,
   peerCount,
   summary,
   subtitle,
@@ -575,7 +618,8 @@ function ConnectionSummaryCard({
   headingMetric?: string;
   isExpanded?: boolean;
   onToggleExpanded?: () => void;
-  onViewCables?: () => void;
+  onViewCables?: (cableType?: string) => void;
+  onViewCableType?: (type: string) => void;
   peerCount?: number;
   summary: ConnectionSummary;
   subtitle: string;
@@ -585,9 +629,10 @@ function ConnectionSummaryCard({
   return (
     <ConnectionCard className={className} title={title} subtitle={subtitle}
       metric={headingMetric ? <span>{headingMetric}</span> : <ConnectionCountMetric diffStats={summary.change_order_stats} totalCables={summary.total_cables} />}
-      status={<StatusCompletion summary={summary.status_summary} />} cableTypeCounts={summary.cable_type_counts} formatNumber={formatNumber}>
+      status={<StatusCompletion summary={summary.status_summary} />} cableTypeCounts={summary.cable_type_counts} formatNumber={formatNumber}
+      onViewCableCount={onViewCableType ?? onViewCables} cableCountLabel={type => t("connections.viewCableType", { type, scope: title })}>
       {onViewCables ? (
-        <button className="detail-button" onClick={onViewCables}>
+        <button className="detail-button" onClick={() => onViewCables()}>
           {t("connections.viewCables")}
         </button>
       ) : null}
@@ -604,18 +649,22 @@ function ConnectionSummaryCard({
 
 function CabinetConnectionCard({
   connection,
+  rackLabel,
   onViewCables,
 }: {
   connection: CabinetConnection;
-  onViewCables: (targetCabinetUid: string) => void;
+  rackLabel?: string;
+  onViewCables: (targetCabinetUid: string, cableType?: string) => void;
 }) {
   const { formatNumber, t } = useI18n();
   return (
-    <ConnectionCard title={connection.target_cabinet_uid}
+    <ConnectionCard title={rackLabel ?? connection.target_cabinet_uid}
       metric={<ConnectionCountMetric diffStats={connection.change_order_stats} totalCables={connection.total_cables} />}
       status={<StatusCompletion summary={connection.status_summary} />}
       subtitle={<>{connection.target_category} {connection.target_cabinet_group ? `- ${connection.target_cabinet_group}` : ""}</>}
-      cableTypeCounts={connection.cable_type_counts} formatNumber={formatNumber}>
+      cableTypeCounts={connection.cable_type_counts} formatNumber={formatNumber}
+      onViewCableCount={type => onViewCables(connection.target_cabinet_uid, type)}
+      cableCountLabel={type => t("connections.viewCableType", { type, scope: rackLabel ?? connection.target_cabinet_uid })}>
       <button className="detail-button" onClick={() => onViewCables(connection.target_cabinet_uid)}>
         {t("connections.viewCables")}
       </button>
@@ -660,7 +709,7 @@ function DeviceConnectionCard({
   onViewDeviceCables,
 }: {
   connection: DeviceConnection;
-  onViewDeviceCables: (targetDeviceUid: string) => void;
+  onViewDeviceCables: (targetDeviceUid: string, cableType?: string) => void;
 }) {
   const { formatNumber, t } = useI18n();
   const targetDeviceModel = connection.target_device_model.trim();
@@ -681,7 +730,8 @@ function DeviceConnectionCard({
         {Object.entries(connection.cable_type_counts).map(([type, count]) => (
           <li key={type}>
             <span>{type}</span>
-            <b>{formatNumber(count)}</b>
+            <CableTypeCount count={formatNumber(count)} label={t("connections.viewCableType", { type, scope: connection.target_device_uid })}
+              onView={() => onViewDeviceCables(connection.target_device_uid, type)} />
           </li>
         ))}
       </ul>
@@ -758,7 +808,8 @@ function DataHallCableBucketCard({
         {Object.entries(bucket.cable_type_counts).map(([type, count]) => (
           <li key={type}>
             <span>{type}</span>
-            <b>{formatNumber(count)}</b>
+            <CableTypeCount count={formatNumber(count)} label={t("connections.viewCableType", { type, scope: title })}
+              onView={onViewDataHallCables ? () => onViewDataHallCables(bucket, type) : undefined} />
             {onViewDataHallCables ? (
               <button className="mini-detail-button" onClick={() => onViewDataHallCables(bucket, type)}>
                 {t("connections.viewCables")}

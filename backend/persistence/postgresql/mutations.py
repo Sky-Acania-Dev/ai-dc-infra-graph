@@ -13,6 +13,7 @@ from backend.core.enums import CableProgressState, CableProgressStep, LifecycleS
 from backend.core.progress_config import normalize_cable_progress_phase
 from backend.models import CableProgressPhase, CableProgressTask
 from backend.persistence.postgresql import models as db
+from backend.services.cable_milestones import track_cable_change
 
 
 CASCADE_CABINET_DEVICE_STATUSES = {
@@ -281,6 +282,11 @@ def update_cable(
 
     if not after:
         raise ValueError("No cable fields were provided.")
+
+    if user is not None:
+        _ensure_user(session, user)
+    track_cable_change(session, cable, before, after, user_uid=user.uid if user else None,
+                      progress_keys=progress.keys() if progress else ())
 
     return _append_operation(
         session,

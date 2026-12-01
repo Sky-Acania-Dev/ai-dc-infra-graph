@@ -4,7 +4,7 @@ import type { CableReview, ReviewPoint, ResolvedLayout } from "./types";
 const indexes = new WeakMap<ConceptualLayout, {tiles: Map<string, ConceptualLayout["cabinets"][number]>; rows: Map<string, ResolvedLayout["geometry"]["cabinet_rows"][number]>; bands: Map<number, string>}>();
 function index(data: ResolvedLayout, view: ConceptualLayout) {
   let result = indexes.get(view);
-  if (!result) {result = {tiles: new Map(view.cabinets.map(c=>[c.cabinet.cabinet_uid,c])), rows: new Map(data.geometry.cabinet_rows.map(r=>[r.uid,r])), bands: new Map(data.geometry.bands.filter(b=>b.kind === "PASSAGE").map(b=>[b.center_in,b.uid]))}; indexes.set(view,result);}
+  if (!result) {result = {tiles: new Map(view.cabinets.filter(c=>!c.vacatedRackId).map(c=>[c.cabinet.cabinet_uid,c])), rows: new Map(data.geometry.cabinet_rows.map(r=>[r.uid,r])), bands: new Map(data.geometry.bands.filter(b=>b.kind === "PASSAGE").map(b=>[b.center_in,b.uid]))}; indexes.set(view,result);}
   return result;
 }
 export type Viewport = {x: number; y: number; w: number; h: number};
