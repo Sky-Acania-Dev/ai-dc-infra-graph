@@ -293,5 +293,7 @@ def inventory_review_context(session, layout_uid):
     planner = ReviewPlanner(data, [c['cabinet_uid'] for c in data['cabinets']])
     manuals = [record(r) for r in session.scalars(select(RoutingManualCableRoute).where(RoutingManualCableRoute.routing_layout_uid == layout_uid))]
     review = build_inventory_review(data, inventory_counts(session, layout), manuals, planner)
+    from backend.services.routing_storage import attach_storage
+    attach_storage(session, layout_uid, review, planner)
     review['build_ms'] = round((perf_counter()-started)*1000)
     return review, planner

@@ -17,6 +17,7 @@ from backend.services import routing_configuration as config
 from backend.services.routing_graph import derive_graph
 from backend.services.routing_pathfinding import NoRoutingPath, preview_route
 from backend.schemas.routing_manual import ManualBatchInput, ManualPreviewInput
+from backend.schemas.routing_storage import StorageBatchInput
 from backend.schemas.routing_bundle_contents import BundleContentsInput, ContentUnitInput, SectionEnd
 from backend.schemas.routing_section_order import SectionOrderRequest, JunctionOrderRequest
 from backend.services.routing_manual_routes import RoutingRouteConflict, preview_manual_route, update_manual_batch, initialize_test_tiers
@@ -280,6 +281,14 @@ def reset_manual_routes(layout_uid: str, request: ManualBatchInput, user: AuthUs
     require_manager(user)
     with routing_session() as session:
         return update_manual_batch(session, layout_uid, request, user.uid, reset=True)
+
+
+@router.post('/layouts/{layout_uid}/cable-storage/batch')
+def save_cable_storage(layout_uid: str, request: StorageBatchInput, user: AuthUser = Depends(current_user)):
+    require_manager(user)
+    from backend.services.routing_storage import update_storage_batch
+    with routing_session() as session:
+        return update_storage_batch(session, layout_uid, request, user.uid)
 
 
 @router.get('/layouts/{layout_uid}/{resource}')

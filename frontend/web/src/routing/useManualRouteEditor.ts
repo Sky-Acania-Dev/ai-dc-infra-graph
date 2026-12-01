@@ -5,6 +5,7 @@ import { formatInches } from "./dimensions";
 import { MAX_MANUAL_GROUPS, MAX_SHARED_SEGMENTS, requiredRouteSegment, validatedBatchGroups, type RequiredRouteSegment } from "./sharedRoutePlanner";
 import { useSharedRoutePlanner } from "./useSharedRoutePlanner";
 import type { CableReview, ManualDraft, ReviewGroup } from "./types";
+import { useCableStorageEditor } from "./useCableStorageEditor";
 
 export function useManualRouteEditor(layoutUid: string | undefined, review: CableReview | null, replace: (data: CableReview) => void, reload: () => void, confirmed=true) {
   const [selected, setSelected] = useState<string[]>([]);
@@ -22,6 +23,7 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
   useEffect(() => {setSelected([]); setEditing(false); setDrafts({}); setRequired([]); setMessage(""); setError("");}, [layoutUid, Boolean(review)]);
   const engine = useMemo(() => new ManualRouteEngine(review?.planning_segments ?? []), [review?.planning_segments]);
   const groups = useMemo(()=>review?.groups.filter(g => selected.includes(g.uid)) ?? [],[review?.groups,selected]);
+  const storage = useCableStorageEditor(layoutUid, review, groups, replace, confirmed, editing);
   const shared = useSharedRoutePlanner(engine,groups,drafts,required,editing && mode === "SHARED");
   const effectiveDrafts = mode === "SHARED" ? Object.fromEntries(Object.entries(shared.results).map(([uid,result])=>[uid,result.draft])) : drafts;
   const active = review?.groups.find(g => g.uid === activeUid);
@@ -61,7 +63,7 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
   };
   const begin = (groupUids: string[] = selected, sharedMode?: boolean) => {
     const chosen = review?.groups.filter(g=>groupUids.includes(g.uid)) ?? [];
-    if (!confirmed || !review || !chosen.length) return;
+    if (!confirmed || !review || !chosen.length || storage.open || storage.busy) return;
     if (chosen.length > MAX_MANUAL_GROUPS) {setError(`Select at most ${MAX_MANUAL_GROUPS} cable groups per batch.`); return;}
     setSelected(chosen.map(g=>g.uid));
     setDrafts(Object.fromEntries(chosen.map(g => [g.uid, emptyDraft(g)])));
@@ -93,8 +95,8 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
       replace(result.review); setMessage(`Reset ${manual.length} manual routes to defaults.`);
     } catch (reason) {setError(String(reason));} finally {setBusy(false);}
   };
-  const selectIds = (ids: string[]) => {if (!editing && !busy) {if (ids.length > MAX_MANUAL_GROUPS) setError(`Select at most ${MAX_MANUAL_GROUPS} cable groups per batch.`);else {setSelected(ids);setError("");}}};
-  return {selected, editing, active, activeUid, setActiveUid, draft, preview: local.preview, error: error || local.error || (topologyChanged ? "Pathways changed. Reload before editing." : ""), message, notes, setNotes, busy, groups, completed, complete, mode,
+  const selectIds = (ids: string[]) => {if (!editing && !busy && !storage.open && !storage.busy) {if (ids.length > MAX_MANUAL_GROUPS) setError(`Select at most ${MAX_MANUAL_GROUPS} cable groups per batch.`);else {setSelected(ids);setError("");}}};
+  return {selected, editing, active, activeUid, setActiveUid, draft, preview: local.preview, error: error || local.error || (topologyChanged ? "Pathways changed. Reload before editing." : ""), message, notes, setNotes, busy: busy || storage.busy || storage.open, storage, groups, completed, complete, mode,
     setMode: (next: "INDIVIDUAL" | "SHARED")=>{if(!busy){setMode(next);setError("");setMessage("");}},
     shared: {...shared,required,
       remove: (id:string)=>{if(!busy)setRequired(items=>items.filter(r=>r.id !== id));},
@@ -104,7 +106,7 @@ export function useManualRouteEditor(layoutUid: string | undefined, review: Cabl
     toggle: (uid: string) => selectIds(selected.includes(uid) ? selected.filter(id=>id !== uid) : [...selected,uid]),
     selectShown: (shown: ReviewGroup[]) => selectIds([...new Set([...selected, ...shown.map(g=>g.uid)])]),
     retainSelected: (eligible:ReviewGroup[])=>{const ids=new Set(eligible.map(g=>g.uid));selectIds(selected.filter(uid=>ids.has(uid)));},
-    clearSelected: () => {if (!editing && !busy) setSelected([]);}, begin, cancel, append, chooseSegments, chooseSegment: (id:string)=>chooseSegments([id]), save, reset,
+    clearSelected: () => {if (!editing && !busy && !storage.open && !storage.busy) setSelected([]);}, begin, cancel, append, chooseSegments, chooseSegment: (id:string)=>chooseSegments([id]), save, reset,
     beginShared: ()=>begin(selected,true),
     reload: () => {cancel(); reload();},
     undo: () => {if(mode === "SHARED")setRequired(items=>items.slice(0,-1));else if (draft) change({...draft, ids: draft.ids.slice(0, draft.checkpoints.at(-1) ?? Math.max(0, draft.ids.length - 1)), checkpoints: draft.checkpoints.slice(0, -1)});},

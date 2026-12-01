@@ -69,6 +69,34 @@ class RoutingManualCableRoute(LayoutChild, Base):
     notes: Mapped[str] = mapped_column(Text, default='')
 
 
+class RoutingCableStorage(LayoutChild, Base):
+    """One local storage maneuver per rack-pair/type route; never changes its chain."""
+    __tablename__ = 'routing_cable_storage'
+    __table_args__ = (
+        UniqueConstraint('routing_layout_uid', 'source_cabinet_uid', 'destination_cabinet_uid', 'cable_type', name='uq_routing_storage_group'),
+        CheckConstraint("kind IN ('U_TURN','SLACK_STORAGE') AND owner_kind IN ('PASSAGE','CROSS_ROUTE','RACK_TRAY')", name='ck_routing_storage_kind'),
+        CheckConstraint('source_cabinet_uid != destination_cabinet_uid AND tier BETWEEN 1 AND 3 AND direction IN (-1,1)', name='ck_routing_storage_route'),
+        CheckConstraint('start_in >= 0 AND end_in > start_in AND (position_in IS NULL OR position_in BETWEEN start_in AND end_in)', name='ck_routing_storage_position'),
+        CheckConstraint('(extra_length_in IS NULL OR extra_length_in >= 0) AND revision > 0', name='ck_routing_storage_length'),
+    )
+    source_cabinet_uid: Mapped[str] = mapped_column(Text)
+    destination_cabinet_uid: Mapped[str] = mapped_column(Text)
+    cable_type: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    owner_kind: Mapped[str] = mapped_column(Text)
+    owner_uid: Mapped[str] = mapped_column(Text)
+    tier: Mapped[int] = mapped_column(Integer)
+    start_in: Mapped[int] = mapped_column(Integer)
+    end_in: Mapped[int] = mapped_column(Integer)
+    direction: Mapped[int] = mapped_column(Integer)
+    position_in: Mapped[int | None] = mapped_column(Integer)
+    extra_length_in: Mapped[int | None] = mapped_column(Integer)
+    notes: Mapped[str] = mapped_column(Text, default='')
+    version: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer)
+    updated_by: Mapped[str] = mapped_column(Text)
+
+
 class RoutingSection(LayoutChild, Base):
     __tablename__ = "routing_sections"
     __table_args__ = (UniqueConstraint("routing_layout_uid", "ordinal", name="uq_routing_section_ordinal"),

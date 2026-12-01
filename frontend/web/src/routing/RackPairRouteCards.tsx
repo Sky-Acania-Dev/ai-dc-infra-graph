@@ -5,6 +5,7 @@ import { groupRouteSummary, rackPairCards, reviewPairKey, routeActionLabel } fro
 import type { CableReview, ReviewGroup } from "./types";
 import type { ManualRouteEditor } from "./useManualRouteEditor";
 import type { RoutingCableTableRequest } from "./routingCableDetails";
+import { StorageAssignmentSummary } from "./CableStoragePanel";
 
 export function RackPairRouteCards({review, groups, focusedKey, onFocus, editor, canManage, onViewCables, summaryFiltered = false}: {
   review: CableReview; groups: ReviewGroup[]; focusedKey: string | null; onFocus: (key: string | null) => void;
@@ -29,6 +30,7 @@ export function RackPairRouteCards({review, groups, focusedKey, onFocus, editor,
     {focusedKey && <button className="route-clear-focus" onClick={()=>onFocus(null)}>Clear rack-pair focus</button>}
     {canManage && <div className="route-selection-bar" aria-label="Batch route selection"><b>{selected.length} types across {pairCount} rack pairs</b>
       <button disabled={editor?.busy || !selected.length} onClick={()=>editor?.beginShared()}>Route selected via shared segments</button>
+      <button disabled={editor?.busy || !selected.length} onClick={()=>editor?.storage?.begin()}>Assign U-turn / slack storage</button>
       <button disabled={editor?.busy || !bulkShown.length} onClick={()=>editor?.selectShown(bulkShown)}>Select filtered groups on this page ({bulkShown.length})</button>
       <button disabled={editor?.busy} onClick={editor?.clearSelected}>Clear selection</button></div>}
     {shown.length > 0 && <div className="connection-list segment-connection-list">{shown.map(pair=>{
@@ -43,7 +45,7 @@ export function RackPairRouteCards({review, groups, focusedKey, onFocus, editor,
         cableTypeCounts={Object.fromEntries(pair.groups.map(g=>[g.cable_type,g.count]))}
         cableTypeControl={controls ? type=>{const g=byType.get(type)!; return <input type="checkbox" className="route-type-toggle" aria-label={`Select ${type} route · ${pair.label}`} checked={editor.selected.includes(g.uid)} disabled={editor.busy}
           onChange={()=>editor.toggle(g.uid)} />;} : undefined}
-        cableTypeLabel={type=><>{type}<small className={byType.get(type)!.manual_status === "INVALID" ? "routing-error" : ""}>{groupRouteSummary(byType.get(type)!)}</small>{byType.get(type)!.reason && <small className="routing-error">{byType.get(type)!.reason}</small>}{byType.get(type)!.occupation_hint && <small>Outer passage: INNER placement intent · footprint unassigned</small>}</>}
+        cableTypeLabel={type=><>{type}<small className={byType.get(type)!.manual_status === "INVALID" ? "routing-error" : ""}>{groupRouteSummary(byType.get(type)!)}</small>{byType.get(type)!.reason && <small className="routing-error">{byType.get(type)!.reason}</small>}{byType.get(type)!.occupation_hint && <small>Outer passage: INNER placement intent · footprint unassigned</small>}{byType.get(type)!.storage_assignment&&<StorageAssignmentSummary value={byType.get(type)!.storage_assignment!}/>}</>}
         onViewCableType={type=>{
           const group=byType.get(type)!, ids=new Set(group.cable_uids);
           onViewCables({source:fdpRackLabels.get(group.source_cabinet_uid) ?? group.source_cabinet_id,

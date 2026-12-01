@@ -188,15 +188,15 @@ export function CabinetRoutingMap({ project, building, hall, selected, connected
         review={review} selectedReviewGroupUid={activeGroupUid} focusedReviewPairKey={focusedPairKey} selectionGroupUids={selectionGroupUids} summaryFilter={summaryFilter} cableTypeFilter={cableTypeFilter}
         manual={manual.editing ? {preview: manual.preview, segments: review?.planning_segments ?? [], append: manual.append, chooseSegments: manual.chooseSegments, disabled: manual.busy,
           required:manual.mode === "SHARED" ? manual.shared.required : undefined, batchPaths:manual.mode === "SHARED" ? Object.values(manual.shared.results).map(result=>result.path) : undefined} : null}
-        onReviewAttachment={uid => {if (manual.editing) return; setReviewInspectorOpen(true); setSegmentId(null); setAttachmentUid(uid); setSelection(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection();}}
-        onSelectSegment={id => { if (manual.editing) return; setReviewInspectorOpen(true); setSelection(null); setSegmentId(id); setAttachmentUid(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection(); }}
+        onReviewAttachment={uid => {if (manual.editing || manual.busy) return; setReviewInspectorOpen(true); setSegmentId(null); setAttachmentUid(uid); setSelection(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection();}}
+        onSelectSegment={id => { if (manual.storage.open) {manual.storage.chooseSegment(id);return;} if (manual.editing || manual.busy) return; setReviewInspectorOpen(true); setSelection(null); setSegmentId(id); setAttachmentUid(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection(); }}
         renderCabinets={tiles => renderCabinets(tiles.flatMap(t => {
           const cabinet = inventoryByUid.get(t.cabinet.cabinet_uid);
           return cabinet ? [{ cabinet, x: t.x, y: t.y, vacatedRackId: t.vacatedRackId }] : [];
         }), selectCabinetFilter)}
         initialSectionUid={sectionUid}
-        onOverview={() => {if (!manual.editing) {clearPath(); setCableTypeFilter(null); setReviewInspectorOpen(true); onClearSelection();}}}
-        onSelect={next => { if (manual.editing) return; setSelection(next); setSegmentId(null); setAttachmentUid(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection(); setReviewInspectorOpen(true); }}
+        onOverview={() => {if (!manual.editing && !manual.busy) {clearPath(); setCableTypeFilter(null); setReviewInspectorOpen(true); onClearSelection();}}}
+        onSelect={next => { if (manual.storage.open) {if(next?.kind==="edge"){const edge=graph.edges.find(e=>e.id===next.uid);if(edge?.rack_tray_uid)manual.storage.chooseSegment(edge.rack_tray_uid);}return;} if (manual.editing || manual.busy) return; setSelection(next); setSegmentId(null); setAttachmentUid(null); setSelectedCableId(null); setFocusedPairKey(null); onClearSelection(); setReviewInspectorOpen(true); }}
         cabinetInteraction={{ selected, connected, onSelect: (cabinet, event) => selectCabinetFilter(cabinet.cabinet_uid,event), onPrefetch: onPrefetchCabinet }} />
       {cableTable && createPortal(<RoutingCableTable key={JSON.stringify([cableTable.source, cableTable.target, cableTable.cableType])} request={cableTable} selectedCableId={selectedCableId} onSelect={setSelectedCableId} onClose={() => {setCableTable(null); setSelectedCableId(null);}} />, document.body)}
       {inspectorHost && inspector && createPortal(inspector, inspectorHost)}

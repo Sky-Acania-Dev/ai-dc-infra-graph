@@ -7,6 +7,7 @@ import { ManualRouteBatchPanel } from "./ManualRouteBatchPanel";
 import { filterSummaryGroups, SUMMARY_FILTER_LABELS, type RoutingSummaryFilter, type CableTypeFilter } from "./routingSummaryFilter";
 import { CABLE_STYLES } from "./RouteStroke";
 import { cabinetRouteGroups } from "./rackPairRoutes";
+import { CableStoragePanel } from "./CableStoragePanel";
 
 export function CableReviewPanel({review, groups, onViewCables, focusedPairKey = null, onFocusPair = () => {}, editor, canManage = false, summaryFilter = null, onClearSummaryFilter, cableTypeFilter = null, onClearCableTypeFilter, groupFilterUid = null, selectedCabinetUids, onClearRackFilter}: {
   review: CableReview; groups: ReviewGroup[]; onViewCables: (request: RoutingCableTableRequest) => void;
@@ -30,11 +31,12 @@ export function CableReviewPanel({review, groups, onViewCables, focusedPairKey =
       {summaryFilter && <button disabled={editor?.editing || editor?.busy} onClick={onClearSummaryFilter}>Clear filter</button>}
       {cableTypeFilter && <button disabled={editor?.editing || editor?.busy} onClick={onClearCableTypeFilter}>Show all cable types</button>}
       {rackCount > 0 && <button disabled={editor?.editing || editor?.busy} onClick={onClearRackFilter}>Clear rack filter</button>}</div>}
-    {editor?.editing ? <ManualRouteBatchPanel editor={editor} canManage={canManage} /> : <>
+    {editor?.storage?.open ? <CableStoragePanel editor={editor.storage}/> : editor?.editing ? <ManualRouteBatchPanel editor={editor} canManage={canManage} /> : <>
       <RackPairRouteCards review={{...review,groups:eligible}} groups={scoped} summaryFiltered={Boolean(rackCount || summaryFilter || cableTypeFilter || groupFilterUid)} focusedKey={focusedPairKey} onFocus={onFocusPair} editor={editor} canManage={canManage} onViewCables={onViewCables} />
       {editor?.busy && <p role="status">Saving batch…</p>}
       {editor?.error && <div className="routing-error" role="alert">{editor.error}<button disabled={editor.busy} onClick={editor.reload}>Reload cable review</button></div>}
       {editor?.message && <p className="manual-feedback" role="status">{editor.message}</p>}
+      {editor?.storage?.message && <p className="manual-feedback" role="status">{editor.storage.message}</p>}
       {editor?.groups.some(g=>g.route_source === "MANUAL") && <details className="route-default-reset"><summary>Restore default suggestions</summary><p className="routing-notice">Explicitly remove the selected manual assignments.</p><button disabled={editor.busy} onClick={()=>void editor.reset()}>Reset selected manual routes to defaults</button></details>}
     </>}
   </section>;

@@ -87,6 +87,31 @@ class RoutingPostgreSQLTests(unittest.TestCase):
         self.assertEqual(result.vertical_transition_count, 0)
         self.assertEqual(len(resolved['geometry']['gaps']), 4)
 
+    def test_local_storage_persists_integer_dimensions_without_creating_manual_routes(self):
+        from backend.persistence.postgresql.routing_models import RoutingCableStorage, RoutingManualCableRoute
+        from sqlalchemy import select, func
+        from sqlalchemy.exc import IntegrityError
+        data = routing.initialize_lbb01(self.session)
+        layout_uid = data['layout']['uid']
+        band = next(b for b in data['bands'] if b['code'] == 'NORTH')
+        row = RoutingCableStorage(uid='storage-test', routing_layout_uid=layout_uid,
+            source_cabinet_uid='source-reference', destination_cabinet_uid='destination-reference', cable_type='LC',
+            kind='SLACK_STORAGE', owner_kind='PASSAGE', owner_uid=band['uid'], tier=1,
+            start_in=0, end_in=120, direction=-1, position_in=None, extra_length_in=None,
+            notes='Unknown dimensions stay null', version='v1', revision=1, updated_by='test')
+        self.session.add(row); self.session.flush(); self.session.expire(row)
+        self.assertIsNone(row.position_in)
+        self.assertIsNone(row.extra_length_in)
+        row.position_in, row.extra_length_in = 72, 192
+        self.session.flush(); self.session.expire(row)
+        self.assertEqual((row.position_in, row.extra_length_in), (72, 192))
+        for field, value in (('position_in', 121), ('extra_length_in', -1), ('tier', 4)):
+            with self.assertRaises(IntegrityError), self.session.begin_nested():
+                setattr(row, field, value)
+                self.session.flush()
+            self.session.expire_all()
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(RoutingManualCableRoute)), 0)
+
     def test_full_inventory_profile_openings_and_aggregate_membership(self):
         from backend.services.routing_test_profile import configure_hall_test
         from backend.services.routing_inventory_review import inventory_review_context

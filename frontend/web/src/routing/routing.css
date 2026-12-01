@@ -297,3 +297,8 @@
 .actual-section-order { border-top: 1px solid #dbe3ec; margin-top: 10px; }
 .junction-end-flips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
 .junction-end-flips button { flex: 1; margin: 0; font-size: 11px; }
+.cable-storage-panel { border:1px solid #d5a446; background:#fffaf0; padding:.8rem; margin:.7rem 0; }
+.cable-storage-panel fieldset { border:0; padding:0; min-width:0; display:grid; gap:.65rem; }
+.cable-storage-panel label { display:grid; gap:.25rem; }
+.cable-storage-panel input,.cable-storage-panel select,.cable-storage-panel textarea { box-sizing:border-box; width:100%; max-width:100%; }
+.storage-assignment-summary { color:#704400; }

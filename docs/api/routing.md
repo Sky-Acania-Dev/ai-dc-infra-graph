@@ -2,6 +2,34 @@
 
 Routing describes technician-facing cold-aisle pathways in local integer inches. It uses existing PostgreSQL `Room` and `Cabinet` entities and stores routing domain tables, including optional manual segment markings, bundle occupations/contents/connections, junction working areas, cabinet attachments and manual cable-group routes. Generated graph nodes and edges are never persisted. Existing cable topology and halls without routing layouts continue to work independently.
 
+## Local U-turn / slack storage V1
+
+In **Topology → Conceptual routes**, select rack-pair/type checkboxes and choose **Assign U-turn / slack storage**. Choose a shared segment/tier in the form or click that pathway on the map. Position and extra stored length are optional and accept integer inches or feet/inches. The allowed position range is the intersection actually used by the selected routes; absent values stay unknown. The assignment applies the same extra length to each cable in each selected group. A badge annotates the hosting interval, with explicit unknown-position labeling rather than an inferred turn location.
+
+`POST /routing/layouts/{layout_uid}/cable-storage/batch` requires manager access:
+
+```json
+{
+  "scope": "hall",
+  "topology_revision": "current review topology_revision",
+  "groups": [{"group_uid": "review-group:…", "expected_version": null, "expected_manual_version": null}],
+  "segment_id": "physical segment_id from planning_segments",
+  "tier": 1,
+  "kind": "SLACK_STORAGE",
+  "position_in": null,
+  "extra_length_in": 192,
+  "notes": "Store an additional 16 feet per cable here"
+}
+```
+
+`kind` is `U_TURN` or `SLACK_STORAGE`. `position_in` is the offset from the physical segment's low-coordinate end. It must lie inside both the hosting segment and every selected group's used portion on that tier. Openings cannot host storage. `extra_length_in` is additional stored length, independent of **Planar pathway length**; null means unknown and zero means explicitly zero. No total cable length, bend radius, packing footprint or physical turning position is inferred.
+
+The response is `{updated_group_uids, review}` using the existing indexed encoding for hall scope. Selected groups have a `storage_assignment` containing its own version, kind, stable pathway owner, integer-inch bounds/tier/direction, optional position/extra length, notes and `VALID`/`NEEDS_REVIEW` status. The persisted position is an owner-axis station (a local length offset for rack-tray links); subtract `start_in` for a relative display. Reads do not write or reroute. Disabled pathways, direction changes or removed route coverage retain the assignment as `NEEDS_REVIEW` until explicitly reassigned or removed. Saved metadata survives harmless graph subdivision.
+
+V1 supports one storage assignment per rack-pair/type group. Saving replaces that assignment only; it never changes manual route legs, revision, editor identity or version, and never promotes defaults to manual routes. All 1–200 batch members are validated before any mutation. Stale topology, storage or manual-route versions return 409. Invalid dimensions, tiers or route membership return 422. Submit `remove: true` with the same versioned group list to remove assignments without needing a valid hosting segment or changing a route.
+
+Migration `c53b02e7f901` adds only `routing_cable_storage`, with a layout FK, group uniqueness, integer dimension/tier/position constraints and downgrade support. It does not modify existing manual routing records. This is a local storage annotation; graph-level out-and-back routes remain a later extension. The known sectional placement and physical capacity of the detour remain unassigned.
+
 ## Setup
 
 Apply `python -m alembic upgrade head`, start the backend, and open **Routing** in the web app. A manager can initialize LBB01 DH1 with `POST /routing/initialize-lbb01` and `{ "building_id": "A" }`. Initialization requires an existing LBB01 `DH1` or `DH1-1` Room and links each section to the corresponding `DH1-1` through `DH1-5` Room when available. Repeat initialization preserves existing configuration.

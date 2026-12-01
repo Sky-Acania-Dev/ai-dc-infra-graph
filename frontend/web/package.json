@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc && vite build",
-    "test:routing": "node --experimental-strip-types --test tests/routing.test.mjs tests/routing-render.test.mjs",
+    "test:routing": "node --experimental-strip-types --test tests/routing.test.mjs tests/routing-render.test.mjs tests/routing-storage.test.mjs",
     "test:groups": "node --experimental-strip-types --test tests/groups.test.mjs",
     "test:progress": "node --experimental-strip-types --test tests/progress.test.mjs",
     "test:workforce": "node --experimental-strip-types --test tests/workforce.test.mjs",

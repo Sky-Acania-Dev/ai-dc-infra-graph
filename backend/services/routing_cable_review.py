@@ -88,6 +88,8 @@ def review_context(session, layout_uid, scope='pilot'):
     planner = ReviewPlanner(data, [c['cabinet_uid'] for c in cabinets])
     manual = [record(r) for r in session.scalars(select(RoutingManualCableRoute).where(RoutingManualCableRoute.routing_layout_uid == layout_uid))]
     review = build_cable_review(data, inventory_cables(session, layout, cabinet_uids=[c['cabinet_uid'] for c in cabinets]), manual, planner)
+    from backend.services.routing_storage import attach_storage
+    attach_storage(session, layout_uid, review, planner)
     return review, planner
 
 

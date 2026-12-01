@@ -10,6 +10,7 @@ import { conceptualLayout } from "./conceptualLayout";
 import { useSchematicView } from "./useSchematicView";
 import { CableReviewLayer } from "./CableReviewLayer";
 import { ManualRouteLayer } from "./ManualRouteLayer";
+import { CableStorageMarkers } from "./CableStorageMarkers";
 import { projectReviewPoint, reviewConnector, visibleLine } from "./cableReviewProjection";
 import { focusedRouteGroups } from "./rackPairRoutes";
 import type { RoutingSummaryFilter, CableTypeFilter } from "./routingSummaryFilter";
@@ -107,6 +108,7 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
       <ConceptualGraph layer="targets" data={data} graph={graph} view={display} scale={v.scale} tiers={tiers} selection={selection} onSelect={onSelect} viewport={v.viewport} />
       {/* Cabinet graphics own their interiors; padded pathway targets stay underneath. */}
       <g className="conceptual-cabinet-foreground" pointerEvents={manual ? "none" : undefined} onKeyDownCapture={event => {if (manual) {event.preventDefault(); event.stopPropagation();}}}>{renderCabinets(display.cabinets.filter(c=>visibleLine(c,{x:c.x+c.width,y:c.y+c.height},v.viewport)))}</g>
+      {!manual&&review&&<CableStorageMarkers data={data} view={display} review={review} groups={muteCableMarkings?reviewGroups:review.groups} tiers={tiers} scale={v.scale} viewport={v.viewport}/>}
       {manual && <ManualRouteLayer data={data} view={display} segments={manual.segments} preview={manual.preview} scale={v.scale} onAppend={manual.append} onSegments={manual.chooseSegments} disabled={manual.disabled} tiers={tiers} viewport={v.viewport} required={manual.required} batchPaths={manual.batchPaths} />}
     </svg>
   </section>;

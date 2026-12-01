@@ -33,6 +33,10 @@ export const routingApi = {
     return {...result, review: decodeCableReview(result.review)};
   },
   inventoryTestProfile: (layout: string) => request<{created_tier_count: number; created_opening_count: number; notes: string}>(`/layouts/${layout}/inventory-test-profile`, "POST"),
+  storageBatch: async (layout:string,payload:import("./types").StorageBatch) => {
+    const result=await request<{review:CableReview|IndexedReview;updated_group_uids:string[]}>(`/layouts/${layout}/cable-storage/batch`,"POST",payload);
+    return {...result,review:decodeCableReview(result.review)};
+  },
   testTiers: (layout: string) => request<{review: CableReview; created_tier_count: number}>(`/layouts/${layout}/manual-routes/test-tiers`, "POST"),
   initialize: (building: string) => request<ResolvedLayout>("/initialize-lbb01", "POST", { building_id: building }),
   save: (layout: string, resource: Resource | "layout", values: object, uid?: string, remove = false) =>
