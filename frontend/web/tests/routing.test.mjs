@@ -1,5 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {attachMapZoomEvents} from "../src/hooks/mapZoomEvents.ts";
+
+test("trackpad pinch is canceled only within the map and leaves outside page gestures untouched",()=>{
+  const map=new EventTarget();map.getBoundingClientRect=()=>({left:100,top:50,width:400,height:300});
+  const calls=[],cleanup=attachMapZoomEvents(map,(factor,point)=>calls.push({factor,point}));
+  const wheel=(x,y,deltaY,ctrlKey=true,cancelable=true)=>Object.assign(new Event('wheel',{cancelable}),{clientX:x,clientY:y,deltaY,ctrlKey});
+  const outside=wheel(99,100,-10);map.dispatchEvent(outside);
+  assert.equal(outside.defaultPrevented,false);assert.equal(calls.length,0);
+  const inside=wheel(250,150,-10);map.dispatchEvent(inside);
+  assert.equal(inside.defaultPrevented,true);assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].point,{x:250,y:150});assert.ok(calls[0].factor<1);
+  const zoomOut=wheel(250,150,10);map.dispatchEvent(zoomOut);assert.ok(calls[1].factor>1);
+  const uninterruptible=wheel(250,150,-10,true,false);map.dispatchEvent(uninterruptible);
+  assert.equal(calls.length,2,'Never apply map zoom alongside an uncancelable browser zoom');
+  cleanup();const after=wheel(250,150,-10);map.dispatchEvent(after);assert.equal(after.defaultPrevented,false);assert.equal(calls.length,2);
+});
+
+test("plain cabinet maps preserve ordinary wheel scrolling while accepting trackpad pinch",()=>{
+  const map=new EventTarget();map.getBoundingClientRect=()=>({left:0,top:0,width:400,height:300});
+  const calls=[],cleanup=attachMapZoomEvents(map,factor=>calls.push(factor),true);
+  const wheel=ctrlKey=>Object.assign(new Event('wheel',{cancelable:true}),{clientX:100,clientY:100,deltaY:30,ctrlKey});
+  const scroll=wheel(false);map.dispatchEvent(scroll);assert.equal(scroll.defaultPrevented,false);assert.equal(calls.length,0);
+  const pinch=wheel(true);map.dispatchEvent(pinch);assert.equal(pinch.defaultPrevented,true);assert.equal(calls.length,1);
+  cleanup();
+});
+
+test("Safari gestures zoom locally and do not double-apply touch-pointer pinch",()=>{
+  const map=new EventTarget();map.getBoundingClientRect=()=>({left:100,top:50,width:400,height:300});
+  const calls=[],cleanup=attachMapZoomEvents(map,factor=>calls.push(factor));
+  const gesture=(type,scale,x=150)=>Object.assign(new Event(type,{cancelable:true}),{scale,clientX:x,clientY:100});
+  const outside=gesture('gesturestart',1,50);map.dispatchEvent(outside);assert.equal(outside.defaultPrevented,false);
+  const start=gesture('gesturestart',1);map.dispatchEvent(start);assert.equal(start.defaultPrevented,true);
+  map.dispatchEvent(gesture('gesturechange',2));assert.deepEqual(calls,[.5]);
+  const pointer=id=>Object.assign(new Event('pointerdown'),{pointerId:id,pointerType:'touch',clientX:150,clientY:100});
+  map.dispatchEvent(pointer(1));map.dispatchEvent(pointer(2));
+  const touchChange=gesture('gesturechange',3);map.dispatchEvent(touchChange);
+  assert.equal(touchChange.defaultPrevented,true);assert.deepEqual(calls,[.5]);
+  map.dispatchEvent(gesture('gestureend',3));map.dispatchEvent(gesture('gesturechange',4));assert.deepEqual(calls,[.5]);
+  cleanup();
+});
 import { filterCableDetailsByType } from "../src/components/cableTypeDetails.ts";
 
 test("clicking a cable type keeps only exact matches and corrects the displayed count", () => {

@@ -273,14 +273,16 @@ def manual_test_tiers(layout_uid: str, user: AuthUser = Depends(current_user)):
 def save_manual_routes(layout_uid: str, request: ManualBatchInput, user: AuthUser = Depends(current_user)):
     require_manager(user)
     with routing_session() as session:
-        return update_manual_batch(session, layout_uid, request, user.uid)
+        result = update_manual_batch(session, layout_uid, request, user.uid)
+        return JSONResponse(result) if request.scope == 'hall' else result
 
 
 @router.post('/layouts/{layout_uid}/manual-routes/reset')
 def reset_manual_routes(layout_uid: str, request: ManualBatchInput, user: AuthUser = Depends(current_user)):
     require_manager(user)
     with routing_session() as session:
-        return update_manual_batch(session, layout_uid, request, user.uid, reset=True)
+        result = update_manual_batch(session, layout_uid, request, user.uid, reset=True)
+        return JSONResponse(result) if request.scope == 'hall' else result
 
 
 @router.post('/layouts/{layout_uid}/cable-storage/batch')
@@ -288,7 +290,8 @@ def save_cable_storage(layout_uid: str, request: StorageBatchInput, user: AuthUs
     require_manager(user)
     from backend.services.routing_storage import update_storage_batch
     with routing_session() as session:
-        return update_storage_batch(session, layout_uid, request, user.uid)
+        result = update_storage_batch(session, layout_uid, request, user.uid)
+        return JSONResponse(result) if request.scope == 'hall' else result
 
 
 @router.get('/layouts/{layout_uid}/{resource}')

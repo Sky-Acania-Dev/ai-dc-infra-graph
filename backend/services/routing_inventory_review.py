@@ -192,7 +192,7 @@ class InventoryPolicy:
         return route
 
 
-def build_inventory_review(data, counts, manual_routes=(), planner=None):
+def build_inventory_review(data, counts, manual_routes=(), planner=None, *, route_cache=None):
     started = perf_counter()
     cabinets = {c['cabinet_uid']: c for c in data['cabinets']}
     planner = planner or ReviewPlanner(data, cabinets)
@@ -221,7 +221,10 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None):
         design = drawn_route(data['layout'], cabinets[a], cabinets[b], kind, item['phases'])
         manual = manuals.get((a, b, kind))
         schematic_saved = bool(design and manual and manual['updated_by'] == SCHEMATIC_EDITOR)
-        if manual:
+        cache_key = (a, b, kind, manual['version'] if manual else None)
+        if route_cache is not None and cache_key in route_cache:
+            route, reason = route_cache[cache_key]
+        elif manual:
             try:
                 route = resolve_legs(planner, a, b, manual['legs'], manual['start_tier'], manual['end_tier'])
                 if schematic_saved:
@@ -235,6 +238,8 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None):
             route = policy.route(a, b, rule, tier) if not reason else None
             if not reason and route is None:
                 reason = 'No complete enabled route satisfies this test policy and its physical openings.'
+        if route_cache is not None:
+            route_cache[cache_key] = route, reason
         cable_class = inventory_route_class(kind, cabinets[a], cabinets[b], item['phases'],
                                             mpo_trunk=rule == 'ROCE_T1_T2' or design is not None)
         group = dict(uid=uid, source_cabinet_uid=a, destination_cabinet_uid=b, source_cabinet_id=cabinets[a]['cabinet_id'], destination_cabinet_id=cabinets[b]['cabinet_id'],
@@ -284,7 +289,7 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None):
         notes='Manual routes take precedence. DH1-1 and DH1-2 LC trunks to FDPs use suggested shortest Tier 1 paths. FDP mega trunks use Tier 1, with D–H on SOUTH and other longitudinal runs on the shortest available NORTH or SOUTH path. Matched LBB01 S-C groups use the drawn side and tray where the enabled graph can connect them; unresolved drawing legs are listed separately. Other T1–T2 groups retain test defaults. Cross-row T0–node RoCE MPO prefers CENTRAL within 10% of the shortest bottom-tier route. FE uses outer passages with inner packing intent. Planar pathway length excludes vertical travel, cabinet drops and slack.')
 
 
-def inventory_review_context(session, layout_uid):
+def inventory_review_context(session, layout_uid, snapshot=None):
     layout = get_layout(session, layout_uid)
     if session.get(db.Room, layout.room_uid).project_uid != 'LBB01' or layout.physical_hall_code != 'DH1':
         raise RoutingConfigurationError('The inventory test is limited to LBB01 DH1.')
@@ -292,7 +297,10 @@ def inventory_review_context(session, layout_uid):
     data = resolved_layout(session, layout_uid)
     planner = ReviewPlanner(data, [c['cabinet_uid'] for c in data['cabinets']])
     manuals = [record(r) for r in session.scalars(select(RoutingManualCableRoute).where(RoutingManualCableRoute.routing_layout_uid == layout_uid))]
-    review = build_inventory_review(data, inventory_counts(session, layout), manuals, planner)
+    counts = inventory_counts(session, layout)
+    if snapshot is not None:
+        snapshot.data, snapshot.inventory = data, counts
+    review = build_inventory_review(data, counts, manuals, planner, route_cache=snapshot.routes if snapshot is not None else None)
     from backend.services.routing_storage import attach_storage
     attach_storage(session, layout_uid, review, planner)
     review['build_ms'] = round((perf_counter()-started)*1000)

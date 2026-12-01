@@ -70,7 +70,6 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
     <svg ref={v.svgRef} className="routing-svg conceptual-svg" viewBox={`${v.view.x} ${v.view.y} ${v.view.w} ${v.view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label="Conceptual cabinet and pathway map, not to scale: SOUTH left, CENTRAL middle, NORTH right"
       onPointerDown={v.pointerDown} onPointerMove={v.pointerMove} onPointerUp={v.pointerUp} onPointerCancel={v.pointerUp}
       onLostPointerCapture={v.lostPointerCapture} onClickCapture={v.clickCapture}
-      onWheel={event => { event.preventDefault(); v.zoom(event.deltaY < 0 ? 0.85 : 1.18, v.point(event.clientX, event.clientY)); }}
       onClick={() => onSelect(null)}>
       {display.sections.map((section, i) => <g key={section.uid} className="conceptual-section">
         <rect x={crossStart} y={section.start} width={crossEnd - crossStart} height={section.end - section.start} fill={i % 2 ? "#f4f7fa" : "#fff"} />

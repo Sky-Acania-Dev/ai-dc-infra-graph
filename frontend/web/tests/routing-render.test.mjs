@@ -34,6 +34,8 @@ const CabinetLayer = await component("CabinetLayer", "CabinetLayer");
 const ManualBatchPanel = await component("ManualRouteBatchPanel", "ManualRouteBatchPanel");
 const ManualLayer = await component("ManualRouteLayer", "ManualRouteLayer");
 const RackPairCards = await component("RackPairRouteCards", "RackPairRouteCards");
+const RouteCardActions = await component("RouteSelectionControls", "RouteCardActions");
+const RouteSelectionBar = await component("RouteSelectionControls", "RouteSelectionBar");
 const ConceptualGraph = await component("ConceptualGraph", "ConceptualGraph");
 const PathwayInspector = await component("PathwayInspector", "PathwayInspector");
 const ConceptualRoutingMap = await component("ConceptualRoutingMap", "ConceptualRoutingMap");
@@ -124,12 +126,12 @@ test("pinching uses two touches that started on the map and preserves one-finger
   view.lostPointerCapture(first);
   move(second, 12);
   assert.deepEqual(captured, [["rack",1],["map",1],["map",2]]);
-  assert.equal(pinchMoves, 1);
+  assert.equal(pinchMoves, 2, "Both touches are checked against map bounds before pinch movement");
 
   view.pointerUp({...first,target:svg});
   view.lostPointerCapture({...first,target:svg});
   move(second, 15);
-  assert.equal(pinchMoves, 1, "The remaining touch pans instead of zooming");
+  assert.equal(pinchMoves, 2, "The remaining touch pans instead of zooming");
   view.pointerUp({...second,target:svg});
   let clicksBlocked = 0;
   const click = {detail:1,preventDefault() {},stopPropagation:() => clicksBlocked++};
@@ -159,6 +161,38 @@ test("pinch zoom keeps the midpoint anchored across SVG letterboxing and zoom li
     assert.ok(Math.abs(point.x - anchor.x) < 1e-9);
     assert.ok(Math.abs(point.y - anchor.y) < 1e-9);
   }
+});
+
+test("a second touch cannot start zoom while the first finger is outside the map",()=>{
+  let view;function Harness(){view=useSchematicView(1200,800,'cabinet-map');return null;}
+  renderToStaticMarkup(React.createElement(Harness));
+  const captures=[],svg={setPointerCapture:id=>captures.push(id),getBoundingClientRect:()=>({left:0,top:0,width:400,height:600})};
+  const first={currentTarget:svg,target:svg,pointerId:1,pointerType:'touch',isPrimary:true,button:0,clientX:20,clientY:20};
+  const second={...first,pointerId:2,isPrimary:false,clientX:80};
+  view.pointerDown(first);view.pointerMove({...first,clientX:420});
+  view.pointerDown(second);assert.equal(captures.includes(2),false);
+  view.pointerUp(second);view.pointerMove(first);view.pointerDown(second);
+  assert.equal(captures.includes(2),true,'Both fingers now lie inside the map');
+});
+
+test("every card route action edits all checked groups, including groups on other cards or pages",()=>{
+  const groups=[{uid:'lc',source_cabinet_uid:'a',destination_cabinet_uid:'b',route_source:'DEFAULT'},
+    {uid:'mpo',source_cabinet_uid:'a',destination_cabinet_uid:'b',route_source:'DEFAULT'},
+    {uid:'other-page',source_cabinet_uid:'c',destination_cabinet_uid:'d',route_source:'MANUAL'}];
+  const calls=[],toggles=[];let storage=0;
+  const editor={groups,busy:false,begin:(ids,shared)=>calls.push({ids,shared}),toggle:uid=>toggles.push(uid),storage:{begin:()=>storage++}};
+  const actions=RouteCardActions({editor,chosen:[groups[0]],pairLabel:'801 ↔ 811'});
+  actions.props.children[1].props.onClick();
+  assert.deepEqual(calls,[{ids:['lc','mpo','other-page'],shared:true}]);
+  assert.equal(actions.props.children[1].props.children,'Change all 3 routes');
+  actions.props.children[2].props.onClick();assert.equal(storage,1);
+  actions.props.children[3].props.onClick();assert.deepEqual(toggles,['lc'],'Card Clear remains scoped to that card');
+  const bar=RouteSelectionBar({editor,shown:[]});bar.props.children[1].props.onClick();
+  assert.deepEqual(calls[1],calls[0]);assert.match(bar.props.className,/has-selection/);
+  const html=renderToStaticMarkup(bar);
+  assert.match(html,/3 selected cable groups · 2 rack pairs/);assert.match(html,/Assign U-turn \/ slack storage/);
+  const single=RouteCardActions({editor:{...editor,groups:[groups[0]]},chosen:[groups[0]],pairLabel:'801 ↔ 811'});
+  single.props.children[1].props.onClick();assert.deepEqual(calls[2],{ids:['lc'],shared:false});
 });
 
 test("rack-pair callout exposes both rule levels and blocks applying an incomplete grid", () => {
@@ -733,7 +767,7 @@ test("left legend filters constrain bulk rack-pair selection and keep hidden cab
   const editor={groups:[],selected:[],editing:false,busy:false};
   const html=renderToStaticMarkup(React.createElement(CableReviewPanel,{review:{groups,cables:[]},groups,
     editor,canManage:true,onViewCables:()=>{},cableTypeFilter:['LC_TRUNK_T2_T1_RO']}));
-  assert.match(html,/Select filtered groups on this page/);assert.match(html,/Route selected via shared segments/);
+  assert.match(html,/Select filtered groups on this page/);assert.match(html,/Edit all 0 selected routes/);
   assert.equal((html.match(/class="route-type-toggle"/g)??[]).length,2);
   assert.match(html,/Select LC UPC Duplex SMF\(OS2\) route · 072 ↔ 885/);
   assert.match(html,/Select LC UPC Duplex SMF\(OS2\) route · 072 ↔ 887/);
@@ -913,7 +947,7 @@ test("focused rack-pair cards expose type squares and Set/Change actions without
   assert.match(html,/View MPO cable details/);
   assert.doesNotMatch(html,/manual-group-picker|Actual cable group|Edit selected routes/);
   const changed=renderToStaticMarkup(React.createElement(RackPairCards,{...props,editor:{...editor,selected:['lc','mpo'],groups}}));
-  assert.match(changed,/aria-label="Change route · 801 ↔ 811"/);
+  assert.match(changed,/aria-label="Change all 2 routes · 801 ↔ 811"/);
   assert.match(changed,/2 types selected/);
   const viewer=renderToStaticMarkup(React.createElement(RackPairCards,{...props,canManage:false}));
   assert.match(viewer,/Focus rack pair/);

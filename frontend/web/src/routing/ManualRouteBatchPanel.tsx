@@ -12,7 +12,8 @@ export function ManualRouteBatchPanel({editor: e, canManage}: {editor: ManualRou
   const preview = e.preview;
   const samePairCount = e.active ? e.groups.filter(g => sameRackPair(e.active!, g)).length : 0;
   return <section className="manual-batch-panel" aria-label="Batch manual route editor">
-    <h4>Route editor</h4>
+    <h4>{e.groups.length>1?'Batch route editor':'Route editor'}</h4>
+    <p className="manual-batch-scope" role="status">Editing {e.groups.length} cable group{e.groups.length===1?'':'s'} across {new Set(e.groups.map(g=>JSON.stringify([g.source_cabinet_uid,g.destination_cabinet_uid].sort()))).size} rack pairs. All selected routes save together.</p>
     <div className="manual-route-mode" aria-label="Route editing mode">
       <button disabled={e.busy} aria-pressed={e.mode === "SHARED"} onClick={()=>e.setMode("SHARED")}>Shared required segments</button>
       <button disabled={e.busy} aria-pressed={e.mode !== "SHARED"} onClick={()=>e.setMode("INDIVIDUAL")}>Individual chains</button>

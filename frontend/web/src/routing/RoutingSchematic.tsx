@@ -55,7 +55,6 @@ export function RoutingSchematic({ data, graph, tiers, selection, preview, start
     <svg ref={v.svgRef} className="routing-svg" viewBox={`${v.view.x} ${v.view.y} ${v.view.w} ${v.view.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={orientation === "cabinet-map" ? "Combined cabinet and pathway map: south left, north right, sections top to bottom" : "Proportional hall schematic: X longitudinal, Y north to south"}
       onPointerDown={v.pointerDown} onPointerMove={v.pointerMove} onPointerUp={v.pointerUp} onPointerCancel={v.pointerUp}
       onLostPointerCapture={v.lostPointerCapture} onClickCapture={v.clickCapture}
-      onWheel={event => { event.preventDefault(); v.zoom(event.deltaY < 0 ? 0.85 : 1.18, v.point(event.clientX, event.clientY)); }}
       onClick={() => onSelect(null)}>
       <defs>
         <pattern id="routing-hot-hatch" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M0 0L20 20M-5 15L5 25M15-5L25 5" stroke="var(--routing-hot)" opacity="0.25" strokeWidth="3" /></pattern>

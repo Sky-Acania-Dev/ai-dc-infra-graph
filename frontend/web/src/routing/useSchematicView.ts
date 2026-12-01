@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { SchematicOrientation } from "./types";
 import { useMediaQuery } from "../hooks/useMediaQuery";
+import { useMapZoomEvents } from "../hooks/useMapZoomEvents";
+import { insideMap } from "../hooks/mapZoomEvents";
 import { pinchSchematicView, schematicViewport, zoomSchematicView } from "./schematicViewport";
 
 const PAN_THRESHOLD_PX = 4;
@@ -28,6 +30,7 @@ export function useSchematicView(length: number, width: number, orientation: Sch
   const suppressClick = useRef(false);
   const { scale, viewport } = schematicViewport(view, screen.width, screen.height);
   const maxWidth = fitted.w * (isPhoneLandscape ? 6 : 3);
+  useMapZoomEvents(svgRef,(factor,client)=>zoom(factor,point(client.x,client.y)));
   useEffect(() => { setView(fitted); }, [length, width, orientation]);
   useEffect(() => {
     if (!svgRef.current) return;
@@ -54,6 +57,8 @@ export function useSchematicView(length: number, width: number, orientation: Sch
     const active = gesture.current;
     const pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
     if (active?.kind === "pan" && active.pointerType === "touch" && event.pointerType === "touch" && active.pointer.id !== pointer.id) {
+      const frame=event.currentTarget.getBoundingClientRect();
+      if(!insideMap(frame,active.pointer)||!insideMap(frame,pointer))return;
       gesture.current = { kind: "pinch", pointers: [active.pointer, pointer] };
       suppressClick.current = true;
       event.currentTarget.setPointerCapture(active.pointer.id);

@@ -73,10 +73,10 @@ def build_cable_review(data, cables, manual_routes=(), planner=None):
         notes='Manual routes take precedence over defaults. Tier changes require explicit openings. Cabinet takeoffs and sectional packing remain schematic. Planar pathway length excludes vertical travel, drops and slack.')
 
 
-def review_context(session, layout_uid, scope='pilot'):
+def review_context(session, layout_uid, scope='pilot', snapshot=None):
     if scope == 'hall':
         from backend.services.routing_inventory_review import inventory_review_context
-        return inventory_review_context(session, layout_uid)
+        return inventory_review_context(session, layout_uid, snapshot=snapshot)
     layout = get_layout(session, layout_uid)
     room = session.get(Room, layout.room_uid)
     if room.project_uid != 'LBB01' or layout.physical_hall_code != 'DH1':
@@ -87,7 +87,10 @@ def review_context(session, layout_uid, scope='pilot'):
         raise RoutingConfigurationError('Map all 40 cabinets in racks 001–020 and 801–820 in Section 1 before running this pilot.')
     planner = ReviewPlanner(data, [c['cabinet_uid'] for c in cabinets])
     manual = [record(r) for r in session.scalars(select(RoutingManualCableRoute).where(RoutingManualCableRoute.routing_layout_uid == layout_uid))]
-    review = build_cable_review(data, inventory_cables(session, layout, cabinet_uids=[c['cabinet_uid'] for c in cabinets]), manual, planner)
+    cables = inventory_cables(session, layout, cabinet_uids=[c['cabinet_uid'] for c in cabinets])
+    if snapshot is not None:
+        snapshot.data, snapshot.inventory = data, cables
+    review = build_cable_review(data, cables, manual, planner)
     from backend.services.routing_storage import attach_storage
     attach_storage(session, layout_uid, review, planner)
     return review, planner

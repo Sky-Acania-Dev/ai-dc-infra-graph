@@ -1,5 +1,8 @@
 import copy
 import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from backend.main import app
 from sqlalchemy import select
 from tests.unit import test_routing_review as review_support
 from backend.persistence.postgresql import routing_models as db
@@ -10,7 +13,7 @@ from backend.services.routing_test_profile import configure_hall_test
 from backend.services.routing_inventory_review import build_inventory_review, inventory_route_class, InventoryPolicy
 from backend.services.routing_cables import FDP_MEGA_TRUNK_TYPE
 from backend.services.routing_geometry import resolve_geometry
-from backend.services.routing_manual_paths import chain_legs, validate_chain
+from backend.services.routing_manual_paths import chain_legs, validate_chain, resolve_legs
 
 
 class InventoryReviewTests(unittest.TestCase):
@@ -38,6 +41,53 @@ class InventoryReviewTests(unittest.TestCase):
         self.assertFalse(any(t['tier'] == 3 and t['enabled'] and t['passage_band_uid'] in outer for t in self.data['passage_tiers']))
         heights = {t['tier']: t['effective_elevation_in'] for t in self.data['passage_tiers'] if t['passage_band_uid'] in outer}
         self.assertEqual(heights, {1: 98, 2: 116})
+
+    def test_full_hall_batch_save_reads_counts_and_builds_graph_only_once(self):
+        counts = [dict(a='cab:801', b='cab:811', cable_type='LC-TO-LC SMF', phase='FE', count=4),
+                  dict(a='cab:801', b='cab:811', cable_type='CAT6', phase='FE', count=12),
+                  dict(a='cab:002', b='cab:003', cable_type='LC-TO-LC SMF', phase='FE', count=2)]
+        before = build_inventory_review(self.data, counts, planner=self.planner)
+        selected = [g for g in before['groups'] if g['source_cabinet_uid'] == 'cab:801']
+        self.case.session.commit()
+        base = f'/routing/layouts/{self.case.uid}'
+        payload = dict(scope='hall', topology_revision=before['topology_revision'], notes='One validated snapshot',
+            groups=[dict(group_uid=g['uid'], expected_version=None,
+                segment_ids=[before['planning_segments'][i]['id'] for i in g['route']['edge_indices']],
+                start_tier=g['start_tier'], end_tier=g['end_tier']) for g in selected])
+        with patch('backend.api.routing.session_factory', return_value=self.case.factory), \
+             patch('backend.services.routing_inventory_review.resolved_layout', return_value=self.data) as layout_read, \
+             patch('backend.services.routing_inventory_review.inventory_counts', return_value=counts) as inventory_read, \
+             patch('backend.services.routing_inventory_review.ReviewPlanner', wraps=ReviewPlanner) as graph_build:
+            client = TestClient(app)
+            saved = client.post(base + '/manual-routes/batch', json=payload)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual((layout_read.call_count, inventory_read.call_count, graph_build.call_count), (1, 1, 1))
+            fresh = client.get(base + '/cable-review?scope=hall')
+            self.assertEqual(fresh.status_code, 200, fresh.text)
+            value = saved.json()['review']; current = fresh.json()
+            self.assertEqual({k: v for k, v in value.items() if k != 'build_ms'}, {k: v for k, v in current.items() if k != 'build_ms'})
+            self.assertEqual((layout_read.call_count, inventory_read.call_count, graph_build.call_count), (2, 2, 2), 'Each new request still verifies fresh inventory and topology')
+
+    def test_request_local_route_cache_recomputes_changed_manual_versions(self):
+        counts = [dict(a='cab:801', b='cab:811', cable_type='LC-TO-LC SMF', phase='FE', count=4)]
+        cache = {}
+        before = build_inventory_review(self.data, counts, planner=self.planner, route_cache=cache)
+        group = before['groups'][0]
+        ids = [before['planning_segments'][i]['id'] for i in group['route']['edge_indices']]
+        points, _ = validate_chain(self.planner, 'cab:801', 'cab:811', ids, True, group['start_tier'], group['end_tier'])
+        manual = dict(source_cabinet_uid='cab:801', destination_cabinet_uid='cab:811', cable_type=group['cable_type'],
+            legs=chain_legs(self.planner, points, ids), start_tier=group['start_tier'], end_tier=group['end_tier'], version='v1', revision=1, updated_by='tech', notes='Keep')
+        with patch('backend.services.routing_inventory_review.resolve_legs', wraps=resolve_legs) as resolve:
+            saved = build_inventory_review(self.data, counts, [manual], self.planner, route_cache=cache)
+            self.assertEqual(saved['groups'][0]['manual_version'], 'v1'); self.assertEqual(resolve.call_count, 1)
+            build_inventory_review(self.data, counts, [manual], self.planner, route_cache=cache)
+            self.assertEqual(resolve.call_count, 1)
+            manual = {**manual, 'version': 'v2', 'revision': 2}
+            edited = build_inventory_review(self.data, counts, [manual], self.planner, route_cache=cache)
+            self.assertEqual(resolve.call_count, 2); self.assertEqual(edited['groups'][0]['manual_version'], 'v2')
+        restored = build_inventory_review(self.data, counts, planner=self.planner, route_cache=cache)
+        self.assertEqual(restored['groups'][0]['route_source'], 'DEFAULT')
+        self.assertEqual(restored['groups'][0]['route'], before['groups'][0]['route'])
 
     def test_explicit_row_end_opening_has_landing_but_no_longitudinal_tier_three(self):
         graph = derive_graph(self.data)

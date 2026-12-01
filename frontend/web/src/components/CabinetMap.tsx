@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { useDragPan } from "../hooks/useDragPan";
+import { useCabinetMapZoom } from "../hooks/useCabinetMapZoom";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useI18n } from "../i18n";
 import { fdpRackPositions } from "../fdpRackPositions";
@@ -219,6 +220,7 @@ export function CabinetMap(props: CabinetMapProps) {
   const width = PADDING * 2 + (maxBlock + 1) * 10 * settings.cellWidth + maxBlock * settings.blockGap;
   const height = PADDING * 2 + rowY(maxRow, settings) + settings.cellHeight;
   const mapPan = useDragPan<HTMLDivElement>();
+  const mapZoom = useCabinetMapZoom(mapPan.ref,!showRoutes,`${project}:${building}:${dataHall}:${mapSize}:${isPhoneLandscape}`,mapPan.onPointerCancel);
   const positions = positioned.map(cabinet => ({ cabinet, vacatedRackId: cabinet.vacatedRackId,
     x: PADDING + cabinet.block * (10 * settings.cellWidth + settings.blockGap) + cabinet.col * settings.cellWidth,
     y: PADDING + rowY(cabinet.row, settings),
@@ -297,11 +299,13 @@ export function CabinetMap(props: CabinetMapProps) {
         canManage={props.canManage} cabinets={cabinets} settings={settings}
         renderCabinets={(positions, onSelectRouteCabinet) => <CabinetGraphics {...props} positions={positions} settings={settings}
           onSelectCabinet={onSelectRouteCabinet} />}
-        onSelectCabinet={onSelectCabinet} onPrefetchCabinet={onPrefetchCabinet} onClearSelection={onClearSelection} onOpenRouting={onOpenRouting} /></Suspense> : <div className="map-scroll drag-pan-surface" {...mapPan}>
+        onSelectCabinet={onSelectCabinet} onPrefetchCabinet={onPrefetchCabinet} onClearSelection={onClearSelection} onOpenRouting={onOpenRouting} /></Suspense> : <div className="map-scroll drag-pan-surface" {...mapPan}
+        onPointerDown={event=>{if(!mapZoom.pinching.current)mapPan.onPointerDown(event);}}
+        onPointerMove={event=>{if(!mapZoom.pinching.current)mapPan.onPointerMove(event);}}>
         <svg
           className="cabinet-map"
-          width={width}
-          height={height}
+          width={width*mapZoom.scale}
+          height={height*mapZoom.scale}
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           onClick={onClearSelection}

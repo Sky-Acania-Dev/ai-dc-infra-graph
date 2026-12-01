@@ -213,5 +213,21 @@ class ManualRouteTests(unittest.TestCase):
             self.assertEqual(client.post(base + '/manual-routes/batch', json=payload).status_code, 409)
         self.assertEqual(self.case.session.scalars(select(RoutingManualCableRoute)).all(), [])
 
+    def test_save_reuses_request_inventory_and_graph_then_matches_a_fresh_review(self):
+        self.case.session.commit()
+        groups = [g for g in self.review['groups'] if g['source_cabinet_uid'] == 'cab:801']
+        payload = dict(topology_revision=self.review['topology_revision'], groups=[dict(group_uid=g['uid'], expected_version=None,
+            segment_ids=g['route']['load_ids']) for g in groups])
+        base = f'/routing/layouts/{self.case.uid}'
+        with patch('backend.api.routing.session_factory', return_value=self.case.factory), \
+             patch('backend.services.routing_cable_review.resolved_layout', return_value=self.data) as layout_read, \
+             patch('backend.services.routing_cable_review.inventory_cables', return_value=self.cables) as inventory_read, \
+             patch('backend.services.routing_cable_review.ReviewPlanner', wraps=ReviewPlanner) as graph_build:
+            client = TestClient(app)
+            response = client.post(base + '/manual-routes/batch', json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual((layout_read.call_count, inventory_read.call_count, graph_build.call_count), (1, 1, 1))
+            self.assertEqual(response.json()['review'], client.get(base + '/cable-review').json())
+
 
 if __name__ == '__main__': unittest.main()

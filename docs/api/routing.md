@@ -30,6 +30,16 @@ V1 supports one storage assignment per rack-pair/type group. Saving replaces tha
 
 Migration `c53b02e7f901` adds only `routing_cable_storage`, with a layout FK, group uniqueness, integer dimension/tier/position constraints and downgrade support. It does not modify existing manual routing records. This is a local storage annotation; graph-level out-and-back routes remain a later extension. The known sectional placement and physical capacity of the detour remain unassigned.
 
+## Map gestures and batch route editing
+
+Check cable-type boxes across cards or pages. Set/Change on any selected card edits the entire checked selection; the sticky batch toolbar shows its total scope. Multi-group editing starts with shared required segments, and each group retains its own endpoints and locally validated complete chain. The storage action appears both in that toolbar and on every selected card. Opening/canceling either editor never changes a saved route.
+
+Phone pinch requires two touches inside the layout map. Trackpad pinch is handled with non-passive wheel listeners on the map element, preventing simultaneous browser/page zoom. WebKit gesture events use the same local scope, without double-applying touch-pointer zoom. The ordinary cabinet map also accepts phone/trackpad pinch while retaining normal wheel scrolling. Header and side-panel gestures are not intercepted.
+
+Manual batch saves now reuse a request-local `RoutingReviewSnapshot`: the validated layout, cabinet inventory/counts and derived planner are read/built once. The response updates saved assignments over that snapshot; unchanged group paths are reused, while new manual versions and reset assignments are resolved again. There is no cross-request routing cache: the next request still reads current inventory/configuration. Atomic validation, layout locking and per-group optimistic versions are unchanged. Hall mutation responses use the same direct JSON serialization as the existing indexed hall-review GET.
+
+`python -m tests.performance.check_routing_manual_save` runs only on a `junction_test_*` database and rolls back all route edits. One comparison on the 699,243-cable / 9,482-group test copy saved 12 groups in 19.346 seconds with legacy rebuilding/serialization and 10.215 seconds after optimization (47.2% faster). Inventory aggregation, layout reads and graph builds dropped from two to one. Both responses matched fresh reads and rejected stale saves; the manual-route fingerprint was unchanged after rollback. The complete indexed response remains approximately 13.4 MB before transport compression; compact mutation responses remain a possible future optimization.
+
 ## Setup
 
 Apply `python -m alembic upgrade head`, start the backend, and open **Routing** in the web app. A manager can initialize LBB01 DH1 with `POST /routing/initialize-lbb01` and `{ "building_id": "A" }`. Initialization requires an existing LBB01 `DH1` or `DH1-1` Room and links each section to the corresponding `DH1-1` through `DH1-5` Room when available. Repeat initialization preserves existing configuration.
