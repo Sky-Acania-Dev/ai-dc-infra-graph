@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 
 from backend.services.routing_configuration import RoutingConfigurationError
+from backend.services.routing_route_maneuvers import normalize_maneuvers, active_visited, with_maneuvers
 
 
 def topology_revision(planner):
@@ -19,12 +20,13 @@ def planning_segments(planner):
             for e in sorted(planner.edges.values(), key=lambda e: e['id'])]
 
 
-def validate_chain(planner, source, destination, ids, complete=False, start_tier=1, end_tier=1):
+def validate_chain(planner, source, destination, ids, complete=False, start_tier=1, end_tier=1, maneuvers=()):
     a, b = planner.endpoint(source, start_tier), planner.endpoint(destination, end_tier)
     if a not in planner.nodes or b not in planner.nodes:
         raise RoutingConfigurationError('The cabinet endpoints need enabled pathways on their selected tiers and valid cabinet ordering.')
     points, visited = [a], {a}
-    for eid in ids:
+    stops = normalize_maneuvers(planner, ids, maneuvers)
+    for index, eid in enumerate(ids):
         edge = planner.edges.get(eid)
         if not edge:
             raise RoutingConfigurationError('The chain contains an unavailable or disabled segment. Refresh the routing map.')
@@ -34,18 +36,20 @@ def validate_chain(planner, source, destination, ids, complete=False, start_tier
         if current not in (edge['source'], edge['target']):
             raise RoutingConfigurationError('Route segments must form a connected, ordered chain from the source cabinet.')
         target = edge['target'] if current == edge['source'] else edge['source']
-        if target in visited:
+        if target in visited and not (index in stops and stops[index]['kind'] == 'U_TURN'):
             raise RoutingConfigurationError('Route chains cannot loop or backtrack. Use Undo to change direction.')
         points.append(target); visited.add(target)
+        if index in stops and stops[index]['kind'] == 'U_TURN':
+            visited = {target}
     reached = points[-1] == b
     if complete and not reached:
         raise RoutingConfigurationError('Complete the route to the destination cabinet before saving.')
     return points, reached
 
 
-def next_chains(planner, points, destination):
+def next_chains(planner, points, destination, maneuvers=()):
     """Collapse degree-two cabinet stations into one click, stopping at actual junctions."""
-    start, visited = points[-1], set(points)
+    start, visited = points[-1], active_visited(points, maneuvers)
     if start == destination:
         return []
     result = []
@@ -65,19 +69,21 @@ def next_chains(planner, points, destination):
     return result
 
 
-def manual_preview(planner, group, ids, start_tier=1, end_tier=1):
-    points, complete = validate_chain(planner, group['source_cabinet_uid'], group['destination_cabinet_uid'], ids, start_tier=start_tier, end_tier=end_tier)
+def manual_preview(planner, group, ids, start_tier=1, end_tier=1, maneuvers=()):
+    stops = list(normalize_maneuvers(planner, ids, maneuvers).values())
+    points, complete = validate_chain(planner, group['source_cabinet_uid'], group['destination_cabinet_uid'], ids, start_tier=start_tier, end_tier=end_tier, maneuvers=stops)
     destination = planner.endpoint(group['destination_cabinet_uid'], end_tier)
-    suggestion = None if complete else planner.shortest(points[-1], destination, points[:-1])
+    suggestion = None if complete else planner.shortest(points[-1], destination, active_visited(points, stops) - {points[-1]})
     return dict(group_uid=group['uid'], topology_revision=topology_revision(planner), complete=complete,
-                prefix=planner.result(points, ids, 'MANUAL'), suggestion=suggestion,
-                next_chains=next_chains(planner, points, destination), destination=planner.nodes[destination], start_tier=start_tier, end_tier=end_tier)
+                prefix=with_maneuvers(planner.result(points, ids, 'MANUAL'), stops), suggestion=suggestion,
+                next_chains=next_chains(planner, points, destination, stops), destination=planner.nodes[destination], start_tier=start_tier, end_tier=end_tier)
 
 
-def chain_legs(planner, points, ids):
+def chain_legs(planner, points, ids, maneuvers=()):
     """Persist pathway owners and directed integer-inch intervals, never generated edge IDs."""
     legs = []
-    for a, b, eid in zip(points, points[1:], ids):
+    stops = normalize_maneuvers(planner, ids, maneuvers)
+    for index, (a, b, eid) in enumerate(zip(points, points[1:], ids)):
         edge = planner.edges[eid]
         if edge['edge_type'] == 'VERTICAL':
             legs.append(dict(vertical_transition_uid=edge['vertical_transition_uid'], from_tier=a[2], to_tier=b[2]))
@@ -85,20 +91,25 @@ def chain_legs(planner, points, ids):
         span = planner.span_by_id[planner.edges[eid]['segment_id']]
         if edge['edge_type'] == 'RACK_TRAY':
             legs.append(dict(rack_tray_uid=span['rack_tray_uid']))
+            if index in stops: legs.append(dict(maneuver={k: v for k, v in stops[index].items() if k != 'after_edge_index'}))
             continue
         passage = span['passage_band_uid']
         leg = dict(passage_band_uid=passage, cross_route_uid=span['cross_route_uid'], tier=a[2], start_in=a[0 if passage else 1], end_in=b[0 if passage else 1])
-        if legs and all(legs[-1].get(k) == leg[k] for k in ('passage_band_uid', 'cross_route_uid', 'tier')) and legs[-1]['end_in'] == leg['start_in']:
+        if legs and all(legs[-1].get(k) == leg[k] for k in ('passage_band_uid', 'cross_route_uid', 'tier')) and legs[-1]['end_in'] == leg['start_in'] and (legs[-1]['end_in'] > legs[-1]['start_in']) == (leg['end_in'] > leg['start_in']):
             legs[-1]['end_in'] = leg['end_in']
         else:
             legs.append(leg)
+        if index in stops: legs.append(dict(maneuver={k: v for k, v in stops[index].items() if k != 'after_edge_index'}))
     return legs
 
 
 def resolve_legs(planner, source, destination, legs, start_tier=1, end_tier=1):
     """Rebuild a saved chain after harmless graph subdivisions; never reroute invalid intent."""
-    ids = []
+    ids, maneuvers = [], []
     for leg in legs:
+        if 'maneuver' in leg:
+            maneuvers.append({**leg['maneuver'], 'after_edge_index': len(ids) - 1})
+            continue
         if uid := leg.get('rack_tray_uid'):
             edge = planner.edges.get(uid)
             if not edge or edge['edge_type'] != 'RACK_TRAY':
@@ -131,5 +142,5 @@ def resolve_legs(planner, source, destination, legs, start_tier=1, end_tier=1):
             if current not in choices:
                 raise RoutingConfigurationError('A saved manual route is no longer connected or usable. Edit it explicitly; A* has not replaced it.')
             current, eid = choices[current]; ids.append(eid)
-    points, _ = validate_chain(planner, source, destination, ids, complete=True, start_tier=start_tier, end_tier=end_tier)
-    return planner.result(points, ids, 'MANUAL')
+    points, _ = validate_chain(planner, source, destination, ids, complete=True, start_tier=start_tier, end_tier=end_tier, maneuvers=maneuvers)
+    return with_maneuvers(planner.result(points, ids, 'MANUAL'), list(normalize_maneuvers(planner, ids, maneuvers).values()))

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ManualRouteEngine } from "./manualRouteEngine";
-import { planSharedRoute, type RequiredRouteSegment, type SharedRouteResult } from "./sharedRoutePlanner";
+import { planSharedRoute, sharedRouteCacheKey, type RequiredRouteSegment, type SharedRouteResult } from "./sharedRoutePlanner";
 import type { ManualDraft, ReviewGroup } from "./types";
 import type { SharedWorkerProgress } from "./sharedRouteWorker";
 
@@ -11,7 +11,7 @@ export function useSharedRoutePlanner(engine: ManualRouteEngine, groups: ReviewG
   const input=useMemo(()=>({engine,groups,drafts,required,enabled}),[engine,groups,drafts,required,enabled]);
   const [progress,setProgress]=useState<Progress>({input:null,checked:0,results:{},errors:{}});
   useEffect(()=>{
-    if (!enabled || !required.length) return;
+    if (!enabled) return;
     let cancelled=false, index=0;
     const results: Progress["results"]={},errors: Progress["errors"]={};
     const cache=new Map<string,SharedRouteResult>();
@@ -32,7 +32,7 @@ export function useSharedRoutePlanner(engine: ManualRouteEngine, groups: ReviewG
       const group=groups[index],base=drafts[group.uid];
       try {
         if (!base) throw new Error("Endpoint tiers are missing. Restart the route editor.");
-        const signature=JSON.stringify([group.source_cabinet_uid,group.destination_cabinet_uid,base.startTier,base.endTier]);
+        const signature=sharedRouteCacheKey(group,base,required);
         const result=cache.get(signature) ?? planSharedRoute(engine,group,base,required);
         cache.set(signature,result); results[group.uid]=result;
       } catch(reason) {errors[group.uid]=String(reason).replace(/^Error: /,"");}
@@ -55,7 +55,7 @@ export function useSharedRoutePlanner(engine: ManualRouteEngine, groups: ReviewG
     }
     return ()=>{cancelled=true;clearTimeout(timer);worker?.terminate();};
   },[input]);
-  const current=progress.input === input && enabled && required.length > 0;
+  const current=progress.input === input && enabled;
   return {checked:current ? progress.checked : 0,results:current ? progress.results : {},errors:current ? progress.errors : {},
-    pending:Boolean(enabled && required.length && (!current || progress.checked < groups.length))};
+    pending:Boolean(enabled && (!current || progress.checked < groups.length))};
 }

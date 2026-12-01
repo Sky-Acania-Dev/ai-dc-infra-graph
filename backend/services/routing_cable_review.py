@@ -55,7 +55,7 @@ def build_cable_review(data, cables, manual_routes=(), planner=None):
             manual_notes=manual['notes'] if manual else '', manual_updated_by=manual['updated_by'] if manual else None)
         groups.append(group)
         if not route: continue
-        for eid in route['load_ids']:
+        for eid in dict.fromkeys(route['load_ids']):
             edge = planner.edges[eid]
             load = loads.setdefault(eid, dict(id=eid, segment_id=edge['segment_id'], source=planner.nodes[edge['source']], target=planner.nodes[edge['target']],
                 tier=edge['tier'], edge_type=edge['edge_type'], lower_tier=edge['lower_tier'], upper_tier=edge['upper_tier'],

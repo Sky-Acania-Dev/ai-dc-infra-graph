@@ -18,6 +18,7 @@ import type { CableReview, ResolvedLayout, RoutingGraph, Selection, Tier, Manual
 import type { RequiredRouteSegment } from "./sharedRoutePlanner";
 import type { SelectionMode } from "../App";
 import { preserveRackSelection } from "../hooks/mapSelectionGuard";
+import {RouteManeuverMarkers} from './RouteManeuverMarkers';
 
 type Props = { data: ResolvedLayout; graph: RoutingGraph; tiers: Set<Tier>; selection: Selection; onSelect: (s: Selection) => void; initialSectionUid: string; cabinetInteraction: CabinetInteraction;
   selectionMode?: SelectionMode; storageEditing?: boolean;
@@ -112,6 +113,7 @@ export function ConceptualRoutingMap({ data, graph, tiers, selection, onSelect, 
       {/* Cabinet graphics own their interiors; padded pathway targets stay underneath. */}
       <g className="conceptual-cabinet-foreground" pointerEvents={manual ? "none" : undefined} onKeyDownCapture={event => {if (manual) {event.preventDefault(); event.stopPropagation();}}}>{renderCabinets(display.cabinets.filter(c=>visibleLine(c,{x:c.x+c.width,y:c.y+c.height},v.viewport)))}</g>
       {!manual&&review&&<CableStorageMarkers data={data} view={display} review={review} groups={muteCableMarkings?reviewGroups:review.groups} tiers={tiers} scale={v.scale} viewport={v.viewport}/>}
+      {!manual&&review&&<RouteManeuverMarkers data={data} view={display} groups={muteCableMarkings?reviewGroups:review.groups} tiers={tiers} scale={v.scale} viewport={v.viewport}/>}
       {manual && <ManualRouteLayer data={data} view={display} segments={manual.segments} preview={manual.preview} scale={v.scale} onAppend={manual.append} onSegments={manual.chooseSegments} disabled={manual.disabled} tiers={tiers} viewport={v.viewport} required={manual.required} batchPaths={manual.batchPaths} />}
     </svg>
   </section>;

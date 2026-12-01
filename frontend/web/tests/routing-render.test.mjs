@@ -43,6 +43,8 @@ const useSchematicView = await component("useSchematicView", "useSchematicView",
 const RoutingOverview = await component("RoutingOverview", "RoutingOverview");
 const routingOverviewCounts = await component("RoutingOverview", "routingOverviewCounts");
 const DataHallSectionTabs = await component("../components/DataHallSectionTabs", "DataHallSectionTabs");
+const RouteManeuverSummary = await component("RouteManeuverSummary", "RouteManeuverSummary");
+const RouteManeuverMarkers = await component("RouteManeuverMarkers", "RouteManeuverMarkers");
 const routeStrokeLines = await component("RouteStroke", "routeStrokeLines");
 const RoutingLoadStatus = await component("RoutingLoadStatus", "RoutingLoadStatus");
 const JunctionPlan = await component("JunctionPlan", "JunctionPlan");
@@ -747,7 +749,7 @@ test("shared route editor shows required tiers, local progress, failures and an 
     completed:1,canSave:false,draft:{ids:[],startTier:1,endTier:1},preview:null,notes:'',busy:false,error:'',message:'',
     shared:{required,pending:true,checked:1,results:{},errors:{}}};
   const pending=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor,canManage:true}));
-  assert.match(pending,/Shared required segments/);assert.match(pending,/Each group gets its own A\* approach and exit/);
+  assert.match(pending,/Shared required segments/);assert.match(pending,/A\* connects each group&#x27;s own endpoints locally/);
   assert.match(pending,/Required tier for segment 1/);assert.match(pending,/Planning locally · 1 \/ 2 groups checked/);
   assert.match(pending,/class="manual-save" disabled=""/);assert.doesNotMatch(pending,/Fill remainder with A\*/);
   const failed=renderToStaticMarkup(React.createElement(ManualBatchPanel,{editor:{...editor,shared:{...editor.shared,pending:false,checked:2,errors:{second:'Missing enabled opening'}}},canManage:true}));
@@ -786,10 +788,28 @@ test("shared map segments remain selectable after a complete preview and show re
     required:[{id:'required',label:'Central R3–4',segmentIds:['required'],tier:1}],batchPaths:[path]};
   const html=renderToStaticMarkup(React.createElement(ManualLayer,props));
   assert.match(html,/aria-label="Require Central R3–4" aria-disabled="false" aria-pressed="true"/);
-  assert.match(html,/click again to remove/);assert.match(html,/Other proposed batch routes/);
+  assert.match(html,/Add another visit/);assert.match(html,/Remove visits from the ordered stop list/);assert.match(html,/Other proposed batch routes/);
   assert.match(html,/text-anchor="middle"[^>]*>1<\/text>/);
   const initial=renderToStaticMarkup(React.createElement(ManualLayer,{...props,preview:null,required:[]}));
   assert.match(initial,/aria-label="Require Central R3–4" aria-disabled="false" aria-pressed="false"/);
+  const repeated=renderToStaticMarkup(React.createElement(ManualLayer,{...props,required:[props.required[0],{...props.required[0],id:'return-visit'}]}));
+  assert.match(repeated,/>1,2<\/text>/);
+  assert.match(repeated,/Ordered visits 1, 2/);
+});
+
+test('saved route stops show direction, optional measurements and separate repeated occurrences',()=>{
+  const p=x=>({node_id:`p-${x}`,x_in:x,y_in:382,tier:1,passage_band_uid:'central',cabinet_uid:null});
+  const route={points:[p(0),p(120),p(0),p(240)],maneuvers:[
+    {uid:'turn',kind:'U_TURN',after_edge_index:0,label:'Central R1–2',extra_length_in:96,position_in:24},
+    {uid:'store',kind:'SLACK_STORAGE',after_edge_index:2,label:'Central R2–3',extra_length_in:null,position_in:null}]};
+  const summary=renderToStaticMarkup(React.createElement(RouteManeuverSummary,{route}));
+  assert.match(summary,/2 route storage stops/);assert.match(summary,/U-turn · reverse flow/);assert.match(summary,/Slack storage · continue flow/);
+  assert.match(summary,/Extra stored length 8&#x27;-0&quot; per cable/);assert.match(summary,/Extra length unspecified/);
+  const html=renderToStaticMarkup(React.createElement(RouteManeuverMarkers,{data:{geometry:{bands:[]}},view:{cabinets:[],passageX:new Map([['central',10]]),stationY:x=>x},
+    groups:[{uid:'first',route},{uid:'second',route}],tiers:new Set([1]),scale:1}));
+  assert.equal((html.match(/data-route-maneuver=/g)??[]).length,2);
+  assert.match(html,/U-turn · opposite return flow.*2 groups/);assert.match(html,/Slack storage · continue flow/);
+  assert.match(html,/schematic reversal at segment end/);
 });
 
 test("shared overview click targets do not spill into neighboring short segments or tier openings",()=>{

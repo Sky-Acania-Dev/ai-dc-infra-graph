@@ -6,6 +6,7 @@ import type { ConceptualLayout } from "./conceptualLayout";
 import type { ManualPreview, PlanningSegment, ResolvedLayout, ReviewPath, Tier } from "./types";
 import { physicalPlanningTargets } from "./physicalTargets";
 import type { RequiredRouteSegment } from "./sharedRoutePlanner";
+import {RouteManeuverMarkers} from './RouteManeuverMarkers';
 
 export function ManualRouteLayer({data, view, segments, preview, scale, onAppend, onSegment, onSegments, disabled, tiers, viewport, required, batchPaths = []}: {
   data: ResolvedLayout; view: ConceptualLayout; segments: PlanningSegment[]; preview: ManualPreview | null;
@@ -55,11 +56,12 @@ export function ManualRouteLayer({data, view, segments, preview, scale, onAppend
         onKeyDown={event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); event.stopPropagation(); if (!segmentDisabled) choose();}}}>
         <g className="manual-segment-ink" pointerEvents="none" style={requiredIndex >= 0 ? {opacity:1} : undefined}>{line(route, requiredIndex >= 0 ? "#087e80" : "#94a3b8", requiredIndex >= 0 ? 6 : 1.5)}</g>
         {hitArea(route)}
-        <title>{shared ? `Require ${segment.label} for every selected group; click again to remove. No request is sent.` : `Route via ${segment.label}; local A* connects the closer reachable endpoint on an available tier. No request is sent.`}</title>
+        <title>{shared ? `Add another visit to ${segment.label} for every selected group. Remove visits from the ordered stop list. No request is sent.` : `Route via ${segment.label}; local A* connects the closer reachable endpoint on an available tier. No request is sent.`}</title>
       </g>;
     })}
     {preview && <>
       <g pointerEvents="none">{preview.suggestion && line(preview.suggestion, "#06a9cc", 5, "7 6")}{line(preview.prefix, "#ed8817", 5)}</g>
+      <RouteManeuverMarkers data={data} view={view} groups={[{uid:'draft',route:preview.prefix} as import('./types').ReviewGroup]} tiers={tiers??new Set<Tier>([1,2,3])} scale={scale} viewport={viewport}/>
       {!shared && preview.next_chains.map(chain => <g key={chain.id} role="button" tabIndex={disabled ? -1 : 0} data-selectable="true" aria-label={`Append ${chain.label} to ${pointLabel(chain.points.at(-1)!)}`} aria-disabled={disabled}
         onClick={event => {event.stopPropagation(); if (!disabled) onAppend(chain.load_ids);}} onKeyDown={event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); event.stopPropagation(); if (!disabled) onAppend(chain.load_ids);}}}>
         {line(chain, "#087e80", 4)}
@@ -69,11 +71,11 @@ export function ManualRouteLayer({data, view, segments, preview, scale, onAppend
       <g pointerEvents="none">{[preview.prefix.points[0], ...(shared ? [] : [preview.prefix.points.at(-1)!]), preview.destination].map((p, i, points) => {const projected = projectReviewPoint(data, view, p); return projected ? <g key={i}><circle cx={projected.x} cy={projected.y} r={5/scale} fill={i === points.length-1 ? "#fff" : i === 1 ? "#ed8817" : "#087e80"} stroke="#334155" vectorEffect="non-scaling-stroke" /><text x={projected.x + 9/scale} y={projected.y - 9/scale} fontSize={10/scale} fontWeight="700">{i === 0 ? "Start" : i === points.length-1 ? "End" : "Current"} T{p.tier}</text></g> : null;})}</g>
     </>}
     {shared && <g pointerEvents="none">{targets.map(target=>{
-      const index=required.findIndex(item=>target.members.some(s=>item.segmentIds.includes(s.id)));
-      if(index<0)return null;
+      const indices=required.flatMap((item,index)=>target.members.some(s=>item.segmentIds.includes(s.id))?[index+1]:[]);
+      if(!indices.length)return null;
       const edge=target.members[0],a=projectReviewPoint(data,view,edge.source),b=projectReviewPoint(data,view,edge.target);
       if(!a||!b)return null;
-      return <g key={target.id}><circle cx={(a.x+b.x)/2} cy={(a.y+b.y)/2} r={9/scale} fill="#087e80" stroke="#fff" vectorEffect="non-scaling-stroke"/><text x={(a.x+b.x)/2} y={(a.y+b.y)/2+3.5/scale} textAnchor="middle" fontSize={11/scale} fontWeight="700" fill="#fff">{index+1}</text></g>;
+      return <g key={target.id}><circle cx={(a.x+b.x)/2} cy={(a.y+b.y)/2} r={9/scale} fill="#087e80" stroke="#fff" vectorEffect="non-scaling-stroke"/><text x={(a.x+b.x)/2} y={(a.y+b.y)/2+3.5/scale} textAnchor="middle" fontSize={(indices.length>1?8:11)/scale} fontWeight="700" fill="#fff">{indices.join(',')}</text><title>{`Ordered visits ${indices.join(', ')}`}</title></g>;
     })}</g>}
   </g>;
 }

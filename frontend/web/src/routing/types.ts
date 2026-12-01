@@ -37,7 +37,8 @@ export type InventoryCable = {
 };
 export type PlacementCables = { placement_uid: string; label: string; source_available: boolean; cables: InventoryCable[]; summary: Array<{cable_type: string; source_cabinet_id: string | null; destination_cabinet_id: string | null; count: number}> };
 export type ReviewPoint = { node_id: string; x_in: number; y_in: number; tier: Tier; passage_band_uid: string | null; passage_code?: PassageCode; cabinet_uid: string | null };
-export type ReviewPath = { method: "SAME_ROW" | "ASTAR" | "MANUAL" | "SCHEMATIC"; points: ReviewPoint[]; load_ids: string[]; segment_ids: string[]; planar_length_in: number; vertical_transition_count: number; length_label: "Planar pathway length" };
+export type RouteManeuver = {uid?:string;after_edge_index:number;kind:"U_TURN"|"SLACK_STORAGE";position_in?:number|null;extra_length_in?:number|null;notes?:string;host_start_in?:number|null;host_end_in?:number|null;label?:string;tier?:Tier;owner_kind?:string;owner_uid?:string;turnaround_source?:string|null};
+export type ReviewPath = { method: "SAME_ROW" | "ASTAR" | "MANUAL" | "SCHEMATIC"; points: ReviewPoint[]; load_ids: string[]; segment_ids: string[]; planar_length_in: number; vertical_transition_count: number; length_label: "Planar pathway length";maneuvers?:RouteManeuver[];extra_stored_length_in?:number;unspecified_storage_length_count?:number };
 export type StorageAssignment = {uid:string; kind:"U_TURN"|"SLACK_STORAGE"; owner_kind:"PASSAGE"|"CROSS_ROUTE"|"RACK_TRAY"; owner_uid:string; tier:Tier;
   start_in:number; end_in:number; direction:1|-1; position_in:number|null; extra_length_in:number|null; notes:string; version:string; revision:number; updated_by:string;
   position_source:"MANUAL"|"UNSPECIFIED"; length_source:"MANUAL"|"UNSPECIFIED"; status:"VALID"|"NEEDS_REVIEW"; reason:string|null; label:string;
@@ -56,7 +57,7 @@ export type ReviewLoad = Pick<PlanningSegment, "id" | "segment_id" | "source" | 
 export type ReviewScope = "pilot" | "hall";
 export type CableReview = { review_revision?:string; scope?: ReviewScope; build_ms?: number; unmapped_cable_count?: number; unrouted_reasons?: Record<string, number>; policy_counts?: Record<string, number>; label: string; provisional: true; tier: null; algorithm: string; cabinet_uids: string[]; inventory_cable_count: number; same_cabinet_count: number; routed_cable_count: number; unrouted_cable_count: number; cable_types: Record<string, number>; groups: ReviewGroup[]; loads: ReviewLoad[]; cables: InventoryCable[]; notes: string; planning_segments: PlanningSegment[]; topology_revision: string; manual_group_count: number };
 export type ManualChain = ReviewPath & {id: string; label: string};
-export type ManualDraft = {ids: string[]; checkpoints: number[]; startTier: Tier; endTier: Tier};
+export type ManualDraft = {ids: string[]; checkpoints: number[]; startTier: Tier; endTier: Tier;maneuvers?:RouteManeuver[]};
 export type ManualPreview = {complete: boolean; prefix: ReviewPath; suggestion: ReviewPath | null; next_chains: ManualChain[]; destination: ReviewPoint};
 export type Section = RecordBase & { ordinal: number; name: string; room_uid: string | null };
 export type Band = RecordBase & { ordinal: number; kind: "PASSAGE" | "ROW_FIELD"; code: string; width_in: number };

@@ -43,7 +43,7 @@ def preview_manual_route(session, layout_uid, request):
     group = next((g for g in review['groups'] if g['uid'] == request.group_uid), None)
     if not group:
         raise RoutingNotFound('The cable group is not in the current test-row inventory.')
-    return manual_preview(planner, group, request.prefix_segment_ids, request.start_tier, request.end_tier)
+    return manual_preview(planner, group, request.prefix_segment_ids, request.start_tier, request.end_tier, request.maneuvers)
 
 
 def update_manual_batch(session, layout_uid, request, user_uid, reset=False):
@@ -69,8 +69,8 @@ def update_manual_batch(session, layout_uid, request, user_uid, reset=False):
             raise RoutingRouteConflict('A manual route changed in another session. Reload before applying this batch.')
         legs = None
         if not reset:
-            points, _ = validate_chain(planner, key[0], key[1], item.segment_ids, complete=True, start_tier=item.start_tier, end_tier=item.end_tier)
-            legs = chain_legs(planner, points, item.segment_ids)
+            points, _ = validate_chain(planner, key[0], key[1], item.segment_ids, complete=True, start_tier=item.start_tier, end_tier=item.end_tier, maneuvers=item.maneuvers)
+            legs = chain_legs(planner, points, item.segment_ids, item.maneuvers)
             if not legs:
                 raise RoutingConfigurationError('A manual route must contain a nonempty complete segment chain.')
         changes.append((row, key, legs, item.start_tier, item.end_tier))

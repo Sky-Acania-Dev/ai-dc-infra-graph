@@ -29,7 +29,7 @@ export const routingApi = {
   placementSources: (uid: string, signal?: AbortSignal) => request<PlacementSource[]>(`/layouts/${uid}/placement-sources`, "GET", undefined, signal),
   placementCables: (layout: string, uid: string, signal?: AbortSignal) => request<PlacementCables>(`/layouts/${layout}/bundle-placements/${uid}/cables`, "GET", undefined, signal),
   cableReview: async (layout: string, signal?: AbortSignal, scope = "pilot") => decodeCableReview(await request<CableReview | IndexedReview>(`/layouts/${layout}/cable-review?scope=${scope}`, "GET", undefined, signal)),
-  manualBatch: async (layout: string, payload: {scope?: string; topology_revision: string; notes?: string; groups: Array<{group_uid: string; expected_version: string | null; segment_ids: string[]; start_tier: number; end_tier: number}>}, reset = false, baseReview?:CableReview):Promise<ReviewMutationResult> => {
+  manualBatch: async (layout: string, payload: {scope?: string; topology_revision: string; notes?: string; groups: Array<{group_uid: string; expected_version: string | null; segment_ids: string[]; start_tier: number; end_tier: number;maneuvers?:import('./types').RouteManeuver[]}>}, reset = false, baseReview?:CableReview):Promise<ReviewMutationResult> => {
     const options=payload.scope==='hall'&&baseReview?.review_revision?{response_mode:'changes',expected_review_revision:baseReview.review_revision}:{};
     const result = await request<ReviewMutationWire>(`/layouts/${layout}/manual-routes/${reset ? "reset" : "batch"}`, "POST", {...payload,...options});
     return result.review?{...result,review:decodeCableReview(result.review)}:result;

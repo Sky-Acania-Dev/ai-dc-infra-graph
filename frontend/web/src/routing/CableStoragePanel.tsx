@@ -4,7 +4,7 @@ import type {StorageAssignment} from "./types";
 
 export function StorageAssignmentSummary({value}:{value:StorageAssignment}) {
   return <small className={value.status==="NEEDS_REVIEW"?"routing-error":"storage-assignment-summary"}>
-    ↶ {value.kind==="U_TURN"?"U-turn":"Slack storage"} · {value.label} · Tier {value.tier}
+    ↶ {value.kind==="U_TURN"?"U-turn annotation":"Slack storage"} · {value.label} · Tier {value.tier}
     <br/>{value.position_in==null?"Position unspecified":`Position ${formatInches(value.position_in-value.start_in)} from segment start`}
     {" · "}{value.extra_length_in==null?"Extra length unspecified":`Extra stored length ${formatInches(value.extra_length_in)} per cable`}
     {value.reason&&<><br/>{value.reason}</>}
@@ -12,11 +12,13 @@ export function StorageAssignmentSummary({value}:{value:StorageAssignment}) {
   </small>;
 }
 
-export function CableStoragePanel({editor:e}:{editor:CableStorageEditor}) {
+export function CableStoragePanel({editor:e}:{editor:CableStorageEditor&{planRoute?:()=>void}}) {
   if(!e.open)return null;
   return <section className="cable-storage-panel" aria-label="U-turn and slack storage editor">
     <h4>U-turn / slack storage</h4>
     <p>{e.selected.length} selected rack-pair/type groups · {e.selected.reduce((n,g)=>n+g.count,0).toLocaleString()} cables</p>
+    {e.planRoute&&<button disabled={e.busy} onClick={e.planRoute}>Plan route with multiple / off-route storage stops</button>}
+    <p className="routing-notice">Use the route planner above for actual direction-changing U-turns and multiple stops. The form below keeps the existing single-location annotation workflow and does not change route direction.</p>
     <p className="routing-notice">Choose a hosting segment below or click it on the map. Only segments already used by every selected group on the same tier are offered. Existing route chains stay unchanged.</p>
     <fieldset disabled={e.busy}>
       <label>Local maneuver<select aria-label="Storage maneuver" value={e.kind} onChange={event=>e.setKind(event.target.value as StorageAssignment["kind"])}><option value="SLACK_STORAGE">Slack storage</option><option value="U_TURN">U-turn</option></select></label>

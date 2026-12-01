@@ -257,7 +257,7 @@ def build_inventory_review(data, counts, manual_routes=(), planner=None, *, rout
             group['spine_core_route_saved'] = schematic_saved
         groups.append(group)
         if route:
-            for eid in route['load_ids']:
+            for eid in dict.fromkeys(route['load_ids']):
                 load = loads.setdefault(eid, dict(group_uids=[], cable_classes=[], cable_count=0))
                 load['group_uids'].append(uid)
                 load['cable_count'] += item['count']

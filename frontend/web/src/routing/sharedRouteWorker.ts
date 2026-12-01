@@ -1,5 +1,5 @@
 import { ManualRouteEngine } from "./manualRouteEngine";
-import { planSharedRoute, type RequiredRouteSegment, type SharedRouteResult } from "./sharedRoutePlanner";
+import { planSharedRoute, sharedRouteCacheKey, type RequiredRouteSegment, type SharedRouteResult } from "./sharedRoutePlanner";
 import type { ManualDraft, PlanningSegment, ReviewGroup } from "./types";
 
 export type SharedWorkerRequest = {segments:PlanningSegment[];groups:ReviewGroup[];drafts:Record<string,ManualDraft>;required:RequiredRouteSegment[]};
@@ -11,7 +11,7 @@ scope.onmessage=({data})=>{
     try {
       const base=data.drafts[group.uid];
       if (!base) throw new Error("Endpoint tiers are missing. Restart the route editor.");
-      const signature=JSON.stringify([group.source_cabinet_uid,group.destination_cabinet_uid,base.startTier,base.endTier]);
+      const signature=sharedRouteCacheKey(group,base,data.required);
       const result=cache.get(signature) ?? planSharedRoute(engine,group,base,data.required);
       cache.set(signature,result);scope.postMessage({uid:group.uid,checked:index+1,result});
     } catch(reason) {scope.postMessage({uid:group.uid,checked:index+1,error:String(reason).replace(/^Error: /,"")});}

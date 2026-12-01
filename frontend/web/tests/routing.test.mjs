@@ -102,7 +102,7 @@ import { projectReviewPoint, reviewConnector, reviewGroupsForPart, visibleLine }
 import { schematicViewport } from "../src/routing/schematicViewport.ts";
 import { loadRoutingCableTable } from "../src/routing/routingCableDetails.ts";
 import { ManualRouteEngine } from "../src/routing/manualRouteEngine.ts";
-import { planSharedRoute, requiredRouteSegment, validatedBatchGroups } from "../src/routing/sharedRoutePlanner.ts";
+import { planSharedRoute, requiredRouteSegment, validatedBatchGroups, sharedRouteCacheKey } from "../src/routing/sharedRoutePlanner.ts";
 import { reviewPairKey, rackPairCards, focusedRouteGroups, routeActionLabel } from "../src/routing/rackPairRoutes.ts";
 import { decodeCableReview,encodeReviewSummary } from "../src/routing/reviewEncoding.ts";
 import {validSummary,layoutSignature,SUMMARY_MAX_AGE_MS,SummaryLoadGate,readReviewSummary,writeReviewSummary} from "../src/routing/reviewSummaryCache.ts";
@@ -369,6 +369,79 @@ function manualFixture() {
   const segments = [edge('s-i', s, i), edge('i-n', i, n), edge('n-ne', n, ne), edge('n-tail', n, point('tail',0,-5)), edge('ne-end', ne, end), edge('s-c', s, c), edge('c-ce', c, ce), edge('ce-end', ce, end)];
   return {segments, group: {uid:'g',source_cabinet_uid:'source',destination_cabinet_uid:'destination'}, draft:{ids:[],checkpoints:[],startTier:1,endTier:1}};
 }
+
+test('tier-only batches are complete without choosing any required segment',()=>{
+  const {segments,group,draft}=manualFixture();
+  const upper=segments.map(e=>({...e,id:e.id+'-T2',tier:2,source:{...e.source,tier:2,node_id:e.source.node_id+'-T2'},target:{...e.target,tier:2,node_id:e.target.node_id+'-T2'}}));
+  const engine=new ManualRouteEngine([...segments,...upper]);
+  group.route=engine.preview(group,draft).suggestion;group.route_source='MANUAL';group.manual_version='keep';
+  const before=JSON.stringify(group);
+  const next=planSharedRoute(engine,group,{...draft,startTier:2,endTier:2},[]);
+  assert.equal(engine.isComplete(group,next.draft),true);
+  assert.ok(next.path.points.every(p=>p.tier===2));
+  assert.deepEqual(next.path.load_ids,group.route.load_ids.map(id=>id+'-T2'));
+  assert.equal(validatedBatchGroups(engine,[group],{g:next.draft},{g:'keep'}).length,1);
+  assert.equal(JSON.stringify(group),before);
+});
+
+test('unchanged tier-only proposals keep each manual path and do not share an unsafe rack-pair cache entry',()=>{
+  const {segments,group,draft}=manualFixture(),engine=new ManualRouteEngine(segments);
+  const a={...group,route:engine.path(engine.endpoint('source',1),['s-i','i-n','n-ne','ne-end'])};
+  const b={...group,uid:'b',route:engine.path(engine.endpoint('source',1),['s-c','c-ce','ce-end'])};
+  assert.notEqual(sharedRouteCacheKey(a,draft,[]),sharedRouteCacheKey(b,draft,[]));
+  assert.deepEqual(planSharedRoute(engine,a,draft,[]).path.load_ids,a.route.load_ids);
+  assert.deepEqual(planSharedRoute(engine,b,draft,[]).path.load_ids,b.route.load_ids);
+});
+
+test('an off-route U-turn returns opposite flow and can revisit an earlier required segment',()=>{
+  const {segments,group,draft}=manualFixture();
+  const c=segments.find(e=>e.id==='s-c').target;
+  segments.push({id:'extra',segment_id:'extra',label:'Extra storage tray',tier:1,edge_type:'PASSAGE',source:c,target:{...c,node_id:'storage-end',y_in:15},planar_length_in:5});
+  const engine=new ManualRouteEngine(segments);
+  const turn={...requiredRouteSegment(engine,['extra']),id:'turn-1',kind:'U_TURN',position:'2 in',extraLength:'8\'-0"'};
+  const stops=[{...requiredRouteSegment(engine,['s-c']),id:'outbound'},turn,{...requiredRouteSegment(engine,['s-c']),id:'return'}];
+  const result=planSharedRoute(engine,group,draft,stops);
+  assert.deepEqual(result.draft.ids.slice(0,4),['s-c','extra','extra','s-c']);
+  assert.equal(engine.isComplete(group,result.draft),true);
+  assert.equal(result.path.planar_length_in,50);
+  assert.equal(result.path.extra_stored_length_in,96);
+  assert.equal(result.draft.maneuvers[0].position_in,2);
+  assert.equal(result.path.points[2].y_in,15);assert.equal(result.path.points[3].y_in,10);
+  const payload=validatedBatchGroups(engine,[group],{g:result.draft},{g:null})[0];
+  assert.equal(payload.maneuvers[0].kind,'U_TURN');assert.equal(payload.maneuvers[0].extra_length_in,96);
+  assert.throws(()=>engine.validate(group,{...result.draft,maneuvers:[]}),/loop|backtrack/);
+  assert.throws(()=>planSharedRoute(engine,group,draft,stops.map(item=>item.id==='turn-1'?{...item,kind:'SLACK_STORAGE'}:item)),/No loop-free route/);
+  const other={...group,uid:'other-pair',source_cabinet_uid:'middle'};
+  const otherRoute=planSharedRoute(engine,other,draft,stops);
+  assert.equal(engine.isComplete(other,otherRoute.draft),true);
+  assert.notDeepEqual(otherRoute.draft.ids,result.draft.ids);
+});
+
+test('off-route slack storage uses an alternate through path without reversing flow',()=>{
+  const {segments,group,draft}=manualFixture(),engine=new ManualRouteEngine(segments);
+  group.route=engine.preview(group,draft).suggestion;
+  assert.ok(!group.route.load_ids.includes('n-ne'));
+  const stop={...requiredRouteSegment(engine,['n-ne']),id:'slack-outside-current-route',kind:'SLACK_STORAGE'};
+  const result=planSharedRoute(engine,group,draft,[stop]);
+  assert.ok(result.path.load_ids.includes('n-ne'));
+  assert.equal(new Set(result.path.load_ids).size,result.path.load_ids.length);
+  assert.equal(result.path.maneuvers[0].kind,'SLACK_STORAGE');
+  assert.equal(result.path.unspecified_storage_length_count,1);
+});
+
+test('multiple U-turn and slack occurrences preserve sequence, quantities and invalid-dimension checks',()=>{
+  const {segments,group,draft}=manualFixture(),c=segments.find(e=>e.id==='s-c').target;
+  segments.push({id:'extra',segment_id:'extra',label:'Storage tray',tier:1,edge_type:'PASSAGE',source:c,target:{...c,node_id:'storage-end',y_in:15},planar_length_in:5});
+  const engine=new ManualRouteEngine(segments),turn=requiredRouteSegment(engine,['extra']);
+  const stops=[{...turn,id:'first',kind:'U_TURN',extraLength:'96'}, {...turn,id:'second',kind:'U_TURN'},
+    {...requiredRouteSegment(engine,['s-c']),id:'third',kind:'SLACK_STORAGE',extraLength:'4 ft'}];
+  const result=planSharedRoute(engine,group,draft,stops);
+  assert.equal(result.draft.ids.filter(id=>id==='extra').length,4);
+  assert.deepEqual(result.draft.maneuvers.map(m=>m.kind),['U_TURN','U_TURN','SLACK_STORAGE']);
+  assert.equal(result.path.extra_stored_length_in,144);assert.equal(result.path.unspecified_storage_length_count,1);
+  assert.throws(()=>planSharedRoute(engine,group,draft,[{...stops[0],position:'99 in'}]),/No loop-free route/);
+  assert.throws(()=>planSharedRoute(engine,group,draft,[{...stops[0],extraLength:'-1'}]),/Enter integer inches/);
+});
 
 test("shared required segments produce complete independent routes for several rack pairs without requests",()=>{
   const oldFetch=globalThis.fetch;

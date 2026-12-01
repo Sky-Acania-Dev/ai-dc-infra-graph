@@ -1,4 +1,4 @@
-import type { ManualChain, ManualDraft, ManualPreview, PlanningSegment, ReviewGroup, ReviewPath, ReviewPoint } from "./types";
+import type { ManualChain, ManualDraft, ManualPreview, PlanningSegment, ReviewGroup, ReviewPath, ReviewPoint, RouteManeuver } from "./types";
 import { RoutingPriorityQueue } from "./routingPriorityQueue.ts";
 
 type Cost = {vertical: number; length: number; ids: string[]};
@@ -37,7 +37,7 @@ export class ManualRouteEngine {
   endpoint(cabinet: string, tier: number) {
     return [...this.nodes].find(([, p]) => p.cabinet_uid === cabinet && p.tier === tier)?.[0];
   }
-  path(start: string, ids: string[], method: ReviewPath["method"] = "MANUAL"): ReviewPath {
+  path(start: string, ids: string[], method: ReviewPath["method"] = "MANUAL", maneuvers:RouteManeuver[] = []): ReviewPath {
     const points = [this.nodes.get(start)!];
     for (const id of ids) {
       const edge = this.edges.get(id)!;
@@ -45,7 +45,8 @@ export class ManualRouteEngine {
     }
     return {method, points, load_ids: ids, segment_ids: [...new Set(ids.map(id => this.edges.get(id)!.segment_id))],
       planar_length_in: ids.reduce((sum, id) => sum + this.edges.get(id)!.planar_length_in, 0),
-      vertical_transition_count: ids.filter(id => this.edges.get(id)!.edge_type === "VERTICAL").length, length_label: "Planar pathway length"};
+      vertical_transition_count: ids.filter(id => this.edges.get(id)!.edge_type === "VERTICAL").length, length_label: "Planar pathway length",
+      ...(maneuvers.length?{maneuvers,extra_stored_length_in:maneuvers.reduce((n,m)=>n+(m.extra_length_in??0),0),unspecified_storage_length_count:maneuvers.filter(m=>m.extra_length_in==null).length}:{})};
   }
   shortest(start: string, end: string, forbidden: Set<string>, blockedEdges = new Set<string>()): ReviewPath | null {
     const destination = this.nodes.get(end)!;
@@ -113,22 +114,40 @@ export class ManualRouteEngine {
     if (!start || !end) throw new Error("The endpoints need enabled pathways on the selected tiers.");
     let current = start;
     const visited = new Set([start]);
-    for (const id of draft.ids) {
+    const stops=new Map<number,RouteManeuver>(),identities=new Set<string>();
+    if((draft.maneuvers?.length??0)>32)throw new Error("Use at most 32 route maneuvers.");
+    for(const stop of draft.maneuvers??[]) {
+      const i=stop.after_edge_index,edge=this.edges.get(draft.ids[i]);
+      if(!Number.isInteger(i)||i<0||!edge||stops.has(i)||edge.edge_type==='VERTICAL'||!['U_TURN','SLACK_STORAGE'].includes(stop.kind))throw new Error("Each maneuver needs a distinct horizontal route occurrence.");
+      if(stop.uid&&identities.has(stop.uid))throw new Error("Use a distinct maneuver identity for every occurrence.");
+      if(stop.uid)identities.add(stop.uid);
+      if(stop.kind==='U_TURN'&&draft.ids[i+1]!==draft.ids[i])throw new Error("A U-turn must return along its incoming segment in the opposite direction.");
+      const axis=edge.source.x_in!==edge.target.x_in?'x_in':'y_in';
+      const lo=edge.edge_type==='RACK_TRAY'?0:Math.min(edge.source[axis],edge.target[axis]);
+      const hi=edge.edge_type==='RACK_TRAY'?edge.planar_length_in:Math.max(edge.source[axis],edge.target[axis]);
+      const a=stop.host_start_in??lo,b=stop.host_end_in??hi;
+      if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||a>lo||b<hi)throw new Error("Invalid maneuver hosting interval.");
+      if([stop.position_in,stop.extra_length_in].some(n=>n!=null&&(!Number.isSafeInteger(n)||n<0||n>2147483647))||stop.position_in!=null&&stop.position_in>b-a)throw new Error("Storage dimensions must be integer inches within the hosting interval.");
+      if((stop.notes?.length??0)>2000)throw new Error("Storage notes must contain at most 2000 characters.");
+      stops.set(i,stop);
+    }
+    for (const [index,id] of draft.ids.entries()) {
       if (current === end) throw new Error("The chain cannot continue beyond its destination.");
       const edge = this.edges.get(id);
       if (!edge) throw new Error("This segment is unavailable. Reload the routing graph.");
       const a = key(edge.source), b = key(edge.target);
       if (a !== current && b !== current) throw new Error("Choose a connected next segment.");
       current = a === current ? b : a;
-      if (visited.has(current)) throw new Error("A route cannot loop or backtrack. Use Undo to change direction.");
+      if (visited.has(current)&&stops.get(index)?.kind!=='U_TURN') throw new Error("A route cannot loop or backtrack without an explicit U-turn. Use Undo to change direction.");
       visited.add(current);
+      if(stops.get(index)?.kind==='U_TURN'){visited.clear();visited.add(current);}
     }
     return {start, end, current, visited};
   }
   isComplete(group: ReviewGroup, draft: ManualDraft) {const result = this.validate(group, draft); return result.current === result.end;}
   preview(group: ReviewGroup, draft: ManualDraft): ManualPreview {
     const {start, end, current, visited} = this.validate(group, draft);
-    const prefix = this.path(start, draft.ids), complete = current === end;
+    const prefix = this.path(start, draft.ids,"MANUAL",draft.maneuvers), complete = current === end;
     const next_chains: ManualChain[] = [];
     if (!complete) for (const first of this.adjacency.get(current) ?? []) {
       if (visited.has(first.target)) continue;

@@ -6,6 +6,7 @@ import type { CableReview, ReviewGroup } from "./types";
 import type { ManualRouteEditor } from "./useManualRouteEditor";
 import type { RoutingCableTableRequest } from "./routingCableDetails";
 import { StorageAssignmentSummary } from "./CableStoragePanel";
+import {RouteManeuverSummary} from './RouteManeuverSummary';
 import {RouteCardActions,RouteSelectionBar} from "./RouteSelectionControls";
 
 export function RackPairRouteCards({review, groups, focusedKey, onFocus, editor, canManage, onViewCables, summaryFiltered = false}: {
@@ -40,7 +41,7 @@ export function RackPairRouteCards({review, groups, focusedKey, onFocus, editor,
         cableTypeCounts={Object.fromEntries(pair.groups.map(g=>[g.cable_type,g.count]))}
         cableTypeControl={controls ? type=>{const g=byType.get(type)!; return <input type="checkbox" className="route-type-toggle" aria-label={`Select ${type} route · ${pair.label}`} checked={editor.selected.includes(g.uid)} disabled={editor.busy}
           onChange={()=>editor.toggle(g.uid)} />;} : undefined}
-        cableTypeLabel={type=><>{type}<small className={byType.get(type)!.manual_status === "INVALID" ? "routing-error" : ""}>{groupRouteSummary(byType.get(type)!)}</small>{byType.get(type)!.reason && <small className="routing-error">{byType.get(type)!.reason}</small>}{byType.get(type)!.occupation_hint && <small>Outer passage: INNER placement intent · footprint unassigned</small>}{byType.get(type)!.storage_assignment&&<StorageAssignmentSummary value={byType.get(type)!.storage_assignment!}/>}</>}
+        cableTypeLabel={type=><>{type}<small className={byType.get(type)!.manual_status === "INVALID" ? "routing-error" : ""}>{groupRouteSummary(byType.get(type)!)}</small>{byType.get(type)!.reason && <small className="routing-error">{byType.get(type)!.reason}</small>}{byType.get(type)!.occupation_hint && <small>Outer passage: INNER placement intent · footprint unassigned</small>}{byType.get(type)!.storage_assignment&&<StorageAssignmentSummary value={byType.get(type)!.storage_assignment!}/>}<RouteManeuverSummary route={byType.get(type)!.route}/></>}
         onViewCableType={type=>{
           const group=byType.get(type)!, ids=new Set(group.cable_uids);
           onViewCables({source:fdpRackLabels.get(group.source_cabinet_uid) ?? group.source_cabinet_id,
